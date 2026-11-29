@@ -7639,17 +7639,49 @@ const _accountsState = {
   features: [],
   dragFeature: '',
   dragAccId: '',
+  loaded: false,
 };
+
+function renderAccountsLoadingSkeleton() {
+  const grid = document.getElementById('accounts-list-grid');
+  if (!grid) return;
+  const skeletonCard = `
+    <div class="rounded-xl p-4 border border-[#333333] bg-[#1e1e1e]/80 space-y-3 animate-pulse">
+      <div class="flex items-center space-x-3">
+        <div class="w-10 h-10 rounded-full bg-slate-700/60 shrink-0"></div>
+        <div class="flex-1 space-y-1.5">
+          <div class="h-3.5 w-3/4 rounded bg-slate-700/60"></div>
+          <div class="h-2.5 w-1/2 rounded bg-slate-700/40"></div>
+        </div>
+      </div>
+      <div class="h-2 w-full rounded bg-slate-700/50"></div>
+      <div class="h-2 w-2/3 rounded bg-slate-700/40"></div>
+      <div class="flex items-center justify-between pt-1">
+        <div class="h-6 w-24 rounded bg-slate-700/50"></div>
+        <div class="h-6 w-16 rounded bg-slate-700/50"></div>
+      </div>
+    </div>`;
+  grid.innerHTML = `
+    <div class="col-span-full flex items-center justify-center space-x-2 py-2 text-xs text-[#38bdf8]">
+      <span class="w-4 h-4 border-2 border-[#38bdf8] border-t-transparent rounded-full animate-spin"></span>
+      <span>Đang tải danh sách tài khoản &amp; kiểm tra token...</span>
+    </div>
+    ${skeletonCard}${skeletonCard}${skeletonCard}`;
+}
 
 async function loadAccountsManager(live = false) {
   const totalBadge = document.getElementById('accounts-total-badge');
-  if (totalBadge && live) {
+  if (!_accountsState.loaded) {
+    renderAccountsLoadingSkeleton();
+    if (totalBadge) totalBadge.innerText = 'Đang tải...';
+  } else if (totalBadge && live) {
     totalBadge.innerText = 'Đang làm mới token...';
   }
   try {
     const res = await fetch(`/api/accounts?live=${live ? 'true' : 'false'}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Không tải được danh sách tài khoản.');
+    _accountsState.loaded = true;
     _accountsState.active = data.active_account || '';
     _accountsState.accounts = data.accounts || [];
     _accountsState.priorities = data.priorities || {};
@@ -7685,6 +7717,8 @@ async function loadAccountsManager(live = false) {
     renderAccountPriorities();
   } catch (err) {
     console.warn('loadAccountsManager failed:', err);
+    _accountsState.loaded = true;
+    renderAccountsList();
     if (totalBadge) totalBadge.innerText = `${(_accountsState.accounts || []).length} tài khoản`;
   }
 }
