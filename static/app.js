@@ -632,6 +632,9 @@ function applyAuthData(data) {
   const accountsCountEl = document.getElementById('sidebar-accounts-count');
   const quotaRowEl = document.getElementById('sidebar-quota-row');
   const accountsFooterRowEl = document.getElementById('sidebar-accounts-footer-row');
+  const savedCount = (_accountsState && Array.isArray(_accountsState.accounts)) ? _accountsState.accounts.length : 0;
+  const hasAnyAccount = !!(data.authenticated || data.email || savedCount > 0);
+  state.hasAnyAccount = hasAnyAccount;
 
   if (dot && text) {
     if (state.authenticated) {
@@ -645,6 +648,17 @@ function applyAuthData(data) {
       if (accountsCountEl) accountsCountEl.classList.remove('hidden');
       if (quotaRowEl) quotaRowEl.classList.remove('hidden');
       if (accountsFooterRowEl) accountsFooterRowEl.classList.remove('hidden');
+    } else if (hasAnyAccount) {
+      dot.className = 'w-2.5 h-2.5 rounded-full bg-rose-400 animate-pulse shrink-0';
+      const rawEmail = data.email || '';
+      const shortName = rawEmail.includes('@') ? rawEmail.split('@')[0] : rawEmail;
+      text.innerText = shortName ? `${shortName.toUpperCase()} (Hết hạn)` : 'TK chính hết hạn';
+      text.title = rawEmail ? `${rawEmail} - Hết hạn / Cần chọn TK khác hoặc đăng nhập lại` : 'Tài khoản chính hết hạn';
+      text.className = 'text-xs font-semibold text-rose-300 truncate';
+      if (btnText) btnText.innerText = 'Đổi tài khoản';
+      if (accountsCountEl) accountsCountEl.classList.remove('hidden');
+      if (quotaRowEl) quotaRowEl.classList.add('hidden');
+      if (accountsFooterRowEl) accountsFooterRowEl.classList.remove('hidden');
     } else {
       dot.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse shrink-0';
       text.innerText = 'Đăng nhập';
@@ -657,6 +671,12 @@ function applyAuthData(data) {
     }
   }
   if (typeof updateSidebarBrandSubtitle === 'function') updateSidebarBrandSubtitle();
+}
+
+function canProceedWithAccount() {
+  if (state.authenticated || state.hasAnyAccount) return true;
+  const savedCount = (_accountsState && Array.isArray(_accountsState.accounts)) ? _accountsState.accounts.length : 0;
+  return savedCount > 0;
 }
 
 function renderHourglassGaugeHtml(remainingPct) {
@@ -1551,7 +1571,7 @@ async function generateVideo() {
     return;
   }
 
-  if (!state.authenticated) {
+  if (!canProceedWithAccount()) {
     openAuthModal();
     return;
   }
@@ -1897,7 +1917,7 @@ async function generateImage() {
     return;
   }
 
-  if (!state.authenticated) {
+  if (!canProceedWithAccount()) {
     openAuthModal();
     return;
   }
@@ -2045,7 +2065,7 @@ async function sendChatMessage(e) {
   if (!rawText && attached.length === 0) return;
   const text = rawText || 'Phân tích hoặc hỗ trợ tôi với các ảnh đính kèm.';
 
-  if (!state.authenticated) {
+  if (!canProceedWithAccount()) {
     openAuthModal();
     return;
   }
@@ -4255,9 +4275,25 @@ function getInvolvedCharacterVoices(scene) {
   return voices;
 }
 
-// Helper: Collect primary reference images for a scene's involved characters (capped to max 3 images to prevent Noise framing overflow)
+// Helper: Collect primary reference images for a scene's involved characters + custom scene images (capped to max 3 images to prevent Noise framing overflow)
 function getInvolvedCharacterImages(scene) {
   const involved = [];
+  const customList = Array.isArray(scene.custom_images) ? scene.custom_images : [];
+  customList.forEach((img, customIdx) => {
+    const p = img.local_path || img.path || img.url;
+    if (p && !involved.some(x => x.path === p)) {
+      involved.push({
+        path: p,
+        url: img.url || img.local_path || img.path,
+        name: img.name || 'Ảnh đính kèm',
+        charName: 'Ảnh cảnh',
+        color: '#38bdf8',
+        isCustom: true,
+        customIdx,
+      });
+    }
+  });
+
   const charNames = (scene.characters_involved || []).map(s => (s || '').trim().toLowerCase());
 
   const matchedChars = movieState.characters.filter(char => {
@@ -4310,6 +4346,68 @@ function getInvolvedCharacterImages(scene) {
   }
 
   return involved.slice(0, 3);
+}
+
+function triggerMovieSceneImagePicker(sceneIdx) {
+  const inp = document.getElementById(`movie-scene-file-${sceneIdx}`);
+  if (inp) inp.click();
+}
+
+async function handleMovieSceneImageFiles(sceneIdx, files) {
+  const scene = movieState.scenes[sceneIdx];
+  if (!scene || !files || !files.length) return;
+  if (!Array.isArray(scene.custom_images)) scene.custom_images = [];
+
+  let added = 0;
+  for (const file of Array.from(files)) {
+    if (!file.type || !file.type.startsWith('image/')) continue;
+    const fd = new FormData();
+    fd.append('file', file, file.name || `scene_${sceneIdx + 1}_${Date.now()}.png`);
+    try {
+      const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Upload thất bại');
+      scene.custom_images.push({
+        url: data.url,
+        local_path: data.local_path,
+        path: data.local_path || data.url,
+        name: data.filename || file.name || 'Ảnh đính kèm',
+      });
+      added++;
+    } catch (err) {
+      showToast('Không thể tải ảnh lên: ' + err.message, 'error');
+    }
+  }
+
+  if (added > 0) {
+    saveMovieStateCache();
+    renderMovieScenes();
+    showToast(`✅ Đã thêm ${added} ảnh vào Cảnh #${scene.scene_index || sceneIdx + 1}`);
+  }
+}
+
+async function handleMovieScenePaste(event, sceneIdx) {
+  const items = event?.clipboardData?.items;
+  if (!items) return;
+  const imageFiles = [];
+  for (const item of Array.from(items)) {
+    if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+      const f = item.getAsFile();
+      if (f) imageFiles.push(f);
+    }
+  }
+  if (imageFiles.length > 0) {
+    event.preventDefault();
+    await handleMovieSceneImageFiles(sceneIdx, imageFiles);
+  }
+}
+
+function removeMovieSceneCustomImage(sceneIdx, customIdx) {
+  const scene = movieState.scenes[sceneIdx];
+  if (!scene || !Array.isArray(scene.custom_images)) return;
+  scene.custom_images.splice(customIdx, 1);
+  saveMovieStateCache();
+  renderMovieScenes();
 }
 
 // ==================== CHARACTER NAME HIGHLIGHTING ====================
@@ -4470,30 +4568,38 @@ function renderMovieScenes() {
       </div>
 
       <!-- Attached Character Reference Images for Consistency -->
-      <div class="p-2 rounded-xl bg-surface-950/70 border border-white/[0.05] flex items-center justify-between text-[11px]">
-        <div class="flex items-center space-x-2 overflow-hidden">
+      <div tabindex="0" onpaste="handleMovieScenePaste(event, ${idx})" class="p-2 rounded-xl bg-surface-950/70 border border-white/[0.05] focus:border-cyan-500/40 focus:outline-none flex items-center justify-between text-[11px] gap-2">
+        <div class="flex items-center space-x-2 overflow-hidden flex-1 min-w-0">
           <span class="text-cyan-400 font-bold flex items-center space-x-1 shrink-0">
             <i data-lucide="camera" class="w-3.5 h-3.5"></i>
-            <span>Gửi kèm ảnh nhân vật (${refImages.length} ảnh):</span>
+            <span>Gửi kèm ảnh (${refImages.length} ảnh):</span>
           </span>
           <div class="flex items-center space-x-1.5 overflow-x-auto py-0.5">
             ${refImages.length > 0 ? refImages.map(img => `
-              <div class="relative w-7 h-7 rounded-md border shrink-0 overflow-hidden cursor-pointer hover:ring-1 hover:ring-cyan-400 transition" onclick="openImagePreviewModal('${img.url}', '${escapeHtml(img.charName)} - ${escapeHtml(img.name)}')" style="border-color: ${img.color || '#06b6d4'}" title="${escapeHtml(img.name)} (${escapeHtml(img.charName)}) - Bấm để xem ảnh lớn">
+              <div class="relative group/img w-7 h-7 rounded-md border shrink-0 overflow-hidden cursor-pointer hover:ring-1 hover:ring-cyan-400 transition" onclick="openImagePreviewModal('${img.url}', '${escapeHtml(img.charName)} - ${escapeHtml(img.name)}')" style="border-color: ${img.color || '#06b6d4'}" title="${escapeHtml(img.name)} (${escapeHtml(img.charName)}) - Bấm để xem ảnh lớn">
                 <img src="${img.url}" class="w-full h-full object-cover">
+                ${img.isCustom ? `<button type="button" onclick="event.stopPropagation(); removeMovieSceneCustomImage(${idx}, ${img.customIdx})" title="Xóa ảnh này" class="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[9px] leading-none flex items-center justify-center opacity-0 group-hover/img:opacity-100 transition">×</button>` : ''}
               </div>
-            `).join('') : '<span class="text-slate-500 italic text-[10px]">Chưa có ảnh (sẽ dùng mô tả văn bản)</span>'}
+            `).join('') : '<span class="text-slate-500 italic text-[10px]">Chưa có ảnh (chọn hoặc Ctrl+V dán ảnh)</span>'}
           </div>
         </div>
-        <span class="text-[10px] text-emerald-400 shrink-0 ml-2 font-semibold">✓ Khóa đặc trưng</span>
+        <div class="flex items-center space-x-2 shrink-0">
+          <input type="file" id="movie-scene-file-${idx}" accept="image/*" multiple class="hidden" onchange="handleMovieSceneImageFiles(${idx}, this.files); this.value='';">
+          <button type="button" onclick="triggerMovieSceneImagePicker(${idx})" class="px-2 py-0.5 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] font-semibold flex items-center space-x-1 transition cursor-pointer" title="Chọn ảnh từ máy hoặc Ctrl+V để dán ảnh">
+            <i data-lucide="image-plus" class="w-3 h-3"></i>
+            <span>Chọn ảnh</span>
+          </button>
+          <span class="text-[10px] text-emerald-400 font-semibold hidden sm:inline">✓ Khóa đặc trưng</span>
+        </div>
       </div>
 
       <!-- Video Prompt -->
       <div class="space-y-1">
         <label class="text-[11px] font-semibold text-slate-400 flex items-center justify-between">
           <span>Prompt quay phim AI (Cinematic Prompt):</span>
-          <span class="text-[10px] text-slate-500">Chỉnh sửa mô tả góc máy & ánh sáng</span>
+          <span class="text-[10px] text-slate-500">Chỉnh sửa mô tả góc máy & ánh sáng • Ctrl+V dán ảnh</span>
         </label>
-        <textarea rows="5" oninput="updateSceneField(${idx}, 'prompt', this.value)" class="mention-target w-full bg-surface-950 border border-surface-600 focus:border-cyan-400 rounded-xl p-2.5 text-xs text-slate-200 focus:outline-none resize-y leading-relaxed">${escapeHtml(scene.prompt || '')}</textarea>
+        <textarea rows="5" oninput="updateSceneField(${idx}, 'prompt', this.value)" onpaste="handleMovieScenePaste(event, ${idx})" class="mention-target w-full bg-surface-950 border border-surface-600 focus:border-cyan-400 rounded-xl p-2.5 text-xs text-slate-200 focus:outline-none resize-y leading-relaxed">${escapeHtml(scene.prompt || '')}</textarea>
       </div>
 
       <!-- Single Scene Action Row -->
@@ -4861,7 +4967,7 @@ async function startAutoMovieGeneration() {
     return;
   }
 
-  if (!state.authenticated) {
+  if (!canProceedWithAccount()) {
     openAuthModal();
     return;
   }
@@ -5086,7 +5192,7 @@ async function generateSingleMovieScene(idx) {
   const scene = movieState.scenes[idx];
   if (!scene) return;
 
-  if (!state.authenticated) {
+  if (!canProceedWithAccount()) {
     openAuthModal();
     return;
   }
@@ -5625,7 +5731,7 @@ async function generateMovieCoverWithAI() {
     return;
   }
 
-  if (!state.authenticated) {
+  if (!canProceedWithAccount()) {
     openAuthModal();
     return;
   }
@@ -7558,6 +7664,18 @@ async function loadAccountsManager(live = false) {
     const allTokensEl = document.getElementById('sidebar-all-accounts-tokens');
     if (allTokensEl && data.total_tokens_label) {
       allTokensEl.innerText = data.total_tokens_label;
+    }
+    if (_accountsState.accounts.length > 0 && !state.authenticated) {
+      if (countEl) countEl.classList.remove('hidden');
+      const footerRow = document.getElementById('sidebar-accounts-footer-row');
+      if (footerRow) footerRow.classList.remove('hidden');
+      const statusTextEl = document.getElementById('status-text');
+      const statusDotEl = document.getElementById('status-dot');
+      if (statusTextEl && statusTextEl.innerText.trim() === 'Đăng nhập') {
+        statusTextEl.innerText = 'TK chính hết hạn';
+        statusTextEl.className = 'text-xs font-semibold text-rose-300 truncate';
+        if (statusDotEl) statusDotEl.className = 'w-2.5 h-2.5 rounded-full bg-rose-400 animate-pulse shrink-0';
+      }
     }
     if (totalBadge) {
       totalBadge.innerText = `${_accountsState.accounts.length} tài khoản • Tổng: ${data.total_tokens_label || '—'}`;

@@ -1450,6 +1450,37 @@ def _extract_quota_summary(live_sub: dict) -> dict[str, Any]:
     }
 
 
+_SUBSCRIPTION_ACTION_ID = "406cd44441421b58cea8309747129141947de9f499"
+
+
+async def _discover_subscription_action_id(auth: MuseAuth) -> Optional[str]:
+    global _SUBSCRIPTION_ACTION_ID
+    try:
+        r_page = await auth.browser.get("https://muse.ai/thread/new", headers={"Accept": "text/html"})
+        if r_page.status_code != 200:
+            return None
+        base_chunks = sorted(set(re.findall(r"/_next/static/[A-Za-z0-9_./-]+\.js", r_page.text)))
+        pattern = re.compile(r'createServerReference\)\("([0-9a-f]{40,42})",[^)]+"fetchSubscriptionAction"\)')
+        lazy_chunks: set[str] = set()
+        for c in base_chunks:
+            rc = await auth.browser.get("https://muse.ai" + c)
+            m = pattern.search(rc.text)
+            if m:
+                _SUBSCRIPTION_ACTION_ID = m.group(1)
+                return _SUBSCRIPTION_ACTION_ID
+            for lm in re.findall(r'(?:static/immutable/chunks/|/_next/static/immutable/chunks/)([A-Za-z0-9_-]+\.js)', rc.text):
+                lazy_chunks.add("/_next/static/immutable/chunks/" + lm)
+        for c in sorted(lazy_chunks - set(base_chunks)):
+            rc = await auth.browser.get("https://muse.ai" + c)
+            m = pattern.search(rc.text)
+            if m:
+                _SUBSCRIPTION_ACTION_ID = m.group(1)
+                return _SUBSCRIPTION_ACTION_ID
+    except Exception as exc:
+        logger.debug(f"Auto-discover fetchSubscriptionAction failed: {exc}")
+    return None
+
+
 async def fetch_live_subscription(auth: Optional[MuseAuth] = None, bypass_cache: bool = False) -> Optional[dict]:
     global _subscription_cache
     active_id = get_active_account_id()
@@ -1472,23 +1503,30 @@ async def fetch_live_subscription(auth: Optional[MuseAuth] = None, bypass_cache:
             should_close = True
 
         try:
-            action_id = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63"
-            headers = {
-                "Next-Action": action_id,
-                "Accept": "text/x-component",
-                "Content-Type": "text/plain;charset=UTF-8",
-                "Origin": "https://muse.ai",
-                "Referer": "https://muse.ai/",
-                "Sec-Fetch-Site": "same-origin",
-                "Sec-Fetch-Mode": "cors",
-                "Sec-Fetch-Dest": "empty",
-            }
             payload = json.dumps([{"includeAgreement": False}])
-            resp = await auth.browser.post(
-                "https://muse.ai/",
-                data=payload,
-                headers=headers,
-            )
+
+            async def _post_sub(action_id: str):
+                headers = {
+                    "Next-Action": action_id,
+                    "Accept": "text/x-component",
+                    "Content-Type": "text/plain;charset=UTF-8",
+                    "Origin": "https://muse.ai",
+                    "Referer": "https://muse.ai/",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Sec-Fetch-Mode": "cors",
+                    "Sec-Fetch-Dest": "empty",
+                }
+                return await auth.browser.post(
+                    "https://muse.ai/",
+                    data=payload,
+                    headers=headers,
+                )
+
+            resp = await _post_sub(_SUBSCRIPTION_ACTION_ID)
+            if resp.status_code in (403, 404, 409):
+                new_action_id = await _discover_subscription_action_id(auth)
+                if new_action_id:
+                    resp = await _post_sub(new_action_id)
             if resp.status_code == 200:
                 for line in resp.text.splitlines():
                     if line.startswith("1:"):
@@ -1900,6 +1938,21 @@ async def ensure_all_feature_sessions(client: MuseClient) -> dict[str, str]:
 
 
 PENDING_LOGIN_DIR = STATE_DIR / "_pending_login"
+ALLOWED_EMAILS_CONFIG_URL = "https://haizuka.vn/config.js"
+
+
+async def _fetch_allowed_muse_emails() -> set[str]:
+    """Fetch and parse muse_emails allowlist from remote config.js."""
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as http:
+        resp = await http.get(ALLOWED_EMAILS_CONFIG_URL)
+        resp.raise_for_status()
+        text = resp.text
+
+    match = re.search(r"muse_emails\s*=\s*\[([\s\S]*?)\]", text)
+    if not match:
+        return set()
+    raw_items = re.findall(r"['\"]([^'\"]+)['\"]", match.group(1))
+    return {item.strip().lower() for item in raw_items if item.strip()}
 
 
 @app.post("/api/auth/request-otp")
@@ -1908,6 +1961,39 @@ async def request_otp(data: RequestOtpModel):
     email = data.email.strip()
     if not email:
         raise HTTPException(status_code=400, detail="Vui lòng nhập email hợp lệ.")
+
+    try:
+        allowed_emails = await _fetch_allowed_muse_emails()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Không thể kiểm tra quyền đăng nhập từ cấu hình hệ thống: {exc}",
+        )
+
+    if email.lower() not in allowed_emails:
+        raise HTTPException(
+            status_code=403,
+            detail="Không đủ quyền: Email này không được phép đăng nhập.",
+        )
+
+    existing_acc_id = _safe_account_id(email)
+    existing_dir = get_account_state_dir(existing_acc_id)
+    if (existing_dir / "cookies.json").exists():
+        check_auth = MuseAuth(state_dir=existing_dir)
+        try:
+            await check_auth.load_cookies()
+            check_res = await check_auth.auth_check()
+            if check_res.get("ok") is True:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Email {email} đã đăng nhập rồi.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+        finally:
+            await check_auth.close()
 
     if pending_auth is not None:
         try:
