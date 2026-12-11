@@ -5257,6 +5257,7 @@ class CharacterLibraryUpsertModel(BaseModel):
     name: str = ""
     movie_title: str = ""
     description: str = ""
+    voice_name: str = ""
     voice_prompt: str = ""
     color: str = "#06b6d4"
     images: list[dict[str, Any]] = []
@@ -5299,6 +5300,8 @@ async def upsert_character_library_item(data: CharacterLibraryUpsertModel):
         cur["custom_renamed"] = is_custom_renamed
         if payload.get("description") is not None:
             cur["description"] = payload["description"]
+        if payload.get("voice_name") is not None:
+            cur["voice_name"] = payload["voice_name"]
         if payload.get("voice_prompt") is not None:
             cur["voice_prompt"] = payload["voice_prompt"]
         if payload.get("color"):
@@ -5317,6 +5320,7 @@ async def upsert_character_library_item(data: CharacterLibraryUpsertModel):
         "name": name,
         "movie_title": movie_title,
         "description": payload.get("description") or "",
+        "voice_name": payload.get("voice_name") or "",
         "voice_prompt": payload.get("voice_prompt") or "",
         "color": payload.get("color") or "#06b6d4",
         "images": payload.get("images") or [],
@@ -5345,6 +5349,7 @@ async def update_character_library_item(char_id: str, data: CharacterLibraryUpse
     if payload.get("movie_title") is not None:
         cur["movie_title"] = payload["movie_title"].strip()
     cur["description"] = payload.get("description", cur.get("description", ""))
+    cur["voice_name"] = payload.get("voice_name", cur.get("voice_name", ""))
     cur["voice_prompt"] = payload.get("voice_prompt", cur.get("voice_prompt", ""))
     if payload.get("color"):
         cur["color"] = payload["color"]

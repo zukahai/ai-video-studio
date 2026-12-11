@@ -4164,7 +4164,7 @@ function renderMovieCharacters() {
         </label>
         <div class="flex items-center space-x-1.5">
           <select id="char-voice-select-${char.id}" onchange="selectCharacterVoicePreset('${char.id}', this.value)" class="flex-1 min-w-0 bg-surface-950/90 border border-surface-600 focus:border-cyan-400 rounded-lg px-2 py-1.5 text-xs text-slate-200 focus:outline-none cursor-pointer">
-            ${buildVoiceOptionsHtml(char.voice_prompt)}
+            ${buildVoiceOptionsHtml(char.voice_name)}
           </select>
           <button type="button" onclick="previewMuseVoice('char-voice-select-${char.id}', this, true)" class="px-2.5 py-1.5 rounded-lg bg-[#2d2d2d] hover:bg-[#37373d] text-[#38bdf8] hover:text-white border border-[#3c3c3c] text-[11px] font-semibold flex items-center space-x-1 shrink-0 transition cursor-pointer" title="Nghe thử giọng đọc mẫu">
             <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
@@ -4546,17 +4546,17 @@ function buildVoiceOptionsHtml(currentVoicePrompt) {
 }
 
 function selectCharacterVoicePreset(charId, val) {
-  const inp = document.getElementById(`char-voice-input-${charId}`);
-  if (val) {
-    if (inp) inp.value = val;
-    updateCharacterVoice(charId, val);
+  const char = movieState.characters.find(c => c.id === charId);
+  if (char) {
+    char.voice_name = val || '';
+    saveMovieStateCache();
   }
 }
 
 function selectLibraryVoicePreset(itemId, val) {
-  const inp = document.getElementById(`lib-voice-${itemId}`);
-  if (val && inp) {
-    inp.value = val;
+  const item = characterLibraryState.items.find(x => x.id === itemId);
+  if (item) {
+    item.voice_name = val || '';
   }
 }
 
@@ -4881,8 +4881,10 @@ function getInvolvedCharacterVoices(scene) {
   const sitLower = (scene.situation || '').toLowerCase();
 
   movieState.characters.forEach(char => {
+    const vn = (char.voice_name || '').trim();
     const vp = (char.voice_prompt || '').trim();
-    if (!vp) return;
+    const combined = (vn && vp) ? `[Giọng Muse: ${vn}] ${vp}` : (vn || vp);
+    if (!combined) return;
     const cName = (char.name || '').trim().toLowerCase();
     if (!cName) return;
     const isMatched =
@@ -4891,7 +4893,7 @@ function getInvolvedCharacterVoices(scene) {
       diagLower.includes(cName) ||
       sitLower.includes(cName);
     if (isMatched) {
-      voices[char.name] = vp;
+      voices[char.name] = combined;
     }
   });
   return voices;
@@ -6969,7 +6971,7 @@ function renderCharacterLibrary() {
             <label class="block text-[10px] text-[#9cdcfe]">Giọng nói đặc trưng:</label>
             <div class="flex items-center space-x-1.5">
               <select id="lib-voice-select-${item.id}" onchange="selectLibraryVoicePreset('${item.id}', this.value)" class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#3c3c3c] focus:border-[#0078d4] rounded px-2 py-1.5 text-xs text-slate-200 focus:outline-none cursor-pointer">
-                ${buildVoiceOptionsHtml(item.voice_prompt)}
+                ${buildVoiceOptionsHtml(item.voice_name)}
               </select>
               <button type="button" onclick="previewMuseVoice('lib-voice-select-${item.id}', this, true)" class="px-2.5 py-1.5 rounded bg-[#2d2d2d] hover:bg-[#37373d] text-[#38bdf8] hover:text-white border border-[#3c3c3c] text-[11px] font-semibold flex items-center space-x-1 shrink-0 transition cursor-pointer" title="Nghe thử giọng đọc mẫu">
                 <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
@@ -7414,6 +7416,7 @@ async function saveLibraryCharacterCard(libId) {
     name: (document.getElementById(`lib-name-${libId}`)?.value || '').trim(),
     movie_title: (document.getElementById(`lib-movie-${libId}`)?.value || '').trim(),
     description: document.getElementById(`lib-desc-${libId}`)?.value || '',
+    voice_name: document.getElementById(`lib-voice-select-${libId}`)?.value || '',
     voice_prompt: document.getElementById(`lib-voice-${libId}`)?.value || '',
     color: document.getElementById(`lib-color-${libId}`)?.value || '#06b6d4',
     images: item.images || [],
