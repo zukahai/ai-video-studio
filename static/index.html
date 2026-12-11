@@ -572,6 +572,14 @@
           <span id="sidebar-characters-count" class="text-[10px] px-2 py-0.5 rounded-full bg-[#2d2d2d] text-[#cccccc] border border-[#3c3c3c]">0</span>
         </button>
 
+        <button onclick="switchTab('voices')" id="tab-btn-voices" title="Quản lý Giọng nói" class="tab-btn w-full flex items-center justify-between px-3 py-2 rounded-md text-xs font-medium transition text-[#cccccc] hover:text-white hover:bg-[#2a2d2e]">
+          <div class="flex items-center space-x-2.5">
+            <i data-lucide="mic" class="w-4 h-4 text-[#f59e0b] shrink-0"></i>
+            <span>Quản lý Giọng nói</span>
+          </div>
+          <span id="sidebar-voices-count" class="text-[10px] px-2 py-0.5 rounded-full bg-[#2d2d2d] text-[#cccccc] border border-[#3c3c3c]">0/100</span>
+        </button>
+
         <button onclick="switchTab('image')" id="tab-btn-image" title="Tạo Ảnh Nghệ Thuật" class="tab-btn w-full flex items-center space-x-2.5 px-3 py-2 rounded-md text-xs font-medium transition text-[#cccccc] hover:text-white hover:bg-[#2a2d2e]">
           <i data-lucide="palette" class="w-4 h-4 shrink-0"></i>
           <span>Tạo Ảnh Nghệ Thuật</span>
@@ -2119,6 +2127,42 @@
         </div>
       </div>
 
+      <!-- TAB: QUẢN LÝ GIỌNG NÓI -->
+      <div id="view-voices" class="tab-view hidden max-w-6xl mx-auto space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 class="font-bold text-lg text-white flex items-center space-x-2">
+              <i data-lucide="mic" class="w-5 h-5 text-amber-400"></i>
+              <span>Quản lý Giọng nói &amp; Nghe thử</span>
+            </h2>
+            <p class="text-xs text-slate-400">Các bản nghe thử được lưu tại <code class="text-sky-300">static/voice_previews/</code> (có thể commit/push lên Git). Khi có sẵn file sẽ phát ngay; chưa có sẽ tự gửi lên MuseAI để tạo và lưu lại.</p>
+          </div>
+          <div class="flex items-center space-x-2">
+            <span id="voices-cached-badge" class="text-xs px-3 py-1.5 rounded-full bg-[#252526] border border-[#3c3c3c] text-emerald-300 font-semibold">Đã lưu: 0 / 100</span>
+            <button type="button" onclick="loadVoicesManager()" class="px-3 py-1.5 rounded-lg bg-[#2d2d2d] hover:bg-[#37373d] border border-[#3c3c3c] text-xs text-slate-200 flex items-center space-x-1.5 cursor-pointer">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              <span>Làm mới</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="bg-[#252526] border border-[#333333] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="setVoicesFilter('all')" id="voices-filter-all" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0078d4] text-white cursor-pointer">Tất cả (100)</button>
+            <button type="button" onclick="setVoicesFilter('male')" id="voices-filter-male" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#1e1e1e] text-slate-300 border border-[#3c3c3c] hover:text-white cursor-pointer">Nam (50)</button>
+            <button type="button" onclick="setVoicesFilter('female')" id="voices-filter-female" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#1e1e1e] text-slate-300 border border-[#3c3c3c] hover:text-white cursor-pointer">Nữ (50)</button>
+            <button type="button" onclick="setVoicesFilter('cached')" id="voices-filter-cached" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#1e1e1e] text-emerald-300 border border-[#3c3c3c] hover:border-emerald-500/50 cursor-pointer">Đã lưu sẵn</button>
+          </div>
+          <div class="relative w-full sm:w-64">
+            <input type="text" id="voices-search-input" oninput="renderVoicesManagerGrid()" placeholder="Tìm tên giọng hoặc sắc thái..." class="w-full bg-[#1e1e1e] border border-[#3c3c3c] focus:border-[#0078d4] rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none">
+          </div>
+        </div>
+
+        <div id="voices-manager-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <!-- Rendered by JS -->
+        </div>
+      </div>
+
     </main>
   </div>
 
@@ -2611,7 +2655,7 @@
     </div>
   </div>
 
-<script src="/static/app.js?v=20261211_1"></script>
+<script src="/static/app.js?v=20261211_2"></script>
   <script>
     lucide.createIcons();
   </script>

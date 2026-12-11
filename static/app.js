@@ -44,6 +44,7 @@ const TAB_TITLES = {
   telegram: 'Thông báo Telegram Bot',
   log: 'Nhật ký Hoạt động (Log)',
   characters: 'Kho & Quản lý Nhân vật',
+  voices: 'Quản lý Giọng nói & Nghe thử',
   accounts: 'Quản lý Tài khoản MuseAI & Thứ tự Ưu tiên',
 };
 
@@ -453,6 +454,9 @@ function switchTab(tabId, syncUrl = true) {
   }
   if (tabId === 'characters') {
     loadCharacterLibrary();
+  }
+  if (tabId === 'voices') {
+    loadVoicesManager();
   }
   if (tabId === 'accounts') {
     loadAccountsManager(true);
@@ -4363,8 +4367,19 @@ const MUSE_VOICES_FEMALE = [
 ];
 
 let _cachedVoiceSlugs = new Set();
+let _cachedVoiceDetails = {};
 let _voicePreviewAudio = null;
 let _voicePreviewBtn = null;
+let _voicesManagerFilter = 'all';
+
+function updateVoicesCountBadges() {
+  const total = MUSE_VOICES_MALE.length + MUSE_VOICES_FEMALE.length;
+  const cachedCount = _cachedVoiceSlugs.size;
+  const sideEl = document.getElementById('sidebar-voices-count');
+  if (sideEl) sideEl.innerText = `${cachedCount}/${total}`;
+  const badgeEl = document.getElementById('voices-cached-badge');
+  if (badgeEl) badgeEl.innerText = `Đã lưu: ${cachedCount} / ${total}`;
+}
 
 async function loadCachedVoicesList() {
   try {
@@ -4374,9 +4389,117 @@ async function loadCachedVoicesList() {
     if (Array.isArray(data.cached)) {
       _cachedVoiceSlugs = new Set(data.cached);
     }
+    _cachedVoiceDetails = data.details || {};
+    updateVoicesCountBadges();
   } catch (_) {}
 }
 loadCachedVoicesList();
+
+async function loadVoicesManager() {
+  await loadCachedVoicesList();
+  renderVoicesManagerGrid();
+}
+
+function setVoicesFilter(filter) {
+  _voicesManagerFilter = filter || 'all';
+  ['all', 'male', 'female', 'cached'].forEach(f => {
+    const btn = document.getElementById(`voices-filter-${f}`);
+    if (!btn) return;
+    if (f === _voicesManagerFilter) {
+      btn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0078d4] text-white cursor-pointer';
+    } else if (f === 'cached') {
+      btn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#1e1e1e] text-emerald-300 border border-[#3c3c3c] hover:border-emerald-500/50 cursor-pointer';
+    } else {
+      btn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#1e1e1e] text-slate-300 border border-[#3c3c3c] hover:text-white cursor-pointer';
+    }
+  });
+  renderVoicesManagerGrid();
+}
+
+function renderVoicesManagerGrid() {
+  const grid = document.getElementById('voices-manager-grid');
+  if (!grid) return;
+
+  const q = (document.getElementById('voices-search-input')?.value || '').trim().toLowerCase();
+  const allVoices = [
+    ...MUSE_VOICES_MALE.map(label => ({ label, gender: 'Nam', genderKey: 'male' })),
+    ...MUSE_VOICES_FEMALE.map(label => ({ label, gender: 'Nữ', genderKey: 'female' })),
+  ].map(item => {
+    const parts = item.label.split('—');
+    const name = (parts[0] || item.label).trim();
+    const tone = (parts[1] || '').trim();
+    const slug = _voiceSlugClient(name);
+    const isCached = _cachedVoiceSlugs.has(slug);
+    const detail = _cachedVoiceDetails[slug] || null;
+    return { ...item, name, tone, slug, isCached, detail };
+  });
+
+  const filtered = allVoices.filter(v => {
+    if (_voicesManagerFilter === 'male' && v.genderKey !== 'male') return false;
+    if (_voicesManagerFilter === 'female' && v.genderKey !== 'female') return false;
+    if (_voicesManagerFilter === 'cached' && !v.isCached) return false;
+    if (q && !v.label.toLowerCase().includes(q) && !v.slug.includes(q)) return false;
+    return true;
+  });
+
+  updateVoicesCountBadges();
+
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="col-span-full py-10 text-center text-xs text-slate-400 border border-dashed border-[#3c3c3c] rounded-xl">Không tìm thấy giọng đọc phù hợp.</div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered.map(v => {
+    const genderBadge = v.genderKey === 'male'
+      ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 font-semibold">Nam</span>`
+      : `<span class="text-[10px] px-2 py-0.5 rounded-full bg-pink-500/15 text-pink-300 border border-pink-500/30 font-semibold">Nữ</span>`;
+    const cacheBadge = v.isCached
+      ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold" title="Đã lưu tại static/voice_previews/${v.slug}.mp3">✓ Đã lưu</span>`
+      : `<span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-700/50 text-slate-400 border border-slate-600/40">Chưa tải</span>`;
+    const sizeLabel = v.detail?.size_bytes ? `${Math.round(v.detail.size_bytes / 1024)} KB` : '';
+
+    return `
+      <div class="rounded-xl p-4 bg-[#252526] border ${v.isCached ? 'border-emerald-500/30' : 'border-[#333333]'} flex flex-col justify-between gap-3">
+        <div class="space-y-1.5">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-sm font-bold text-white truncate">${escapeHtml(v.name)}</div>
+              <div class="text-[11px] text-amber-300/90 font-medium">${escapeHtml(v.tone || 'Mặc định')}</div>
+            </div>
+            <div class="flex items-center space-x-1 shrink-0">
+              ${genderBadge}
+              ${cacheBadge}
+            </div>
+          </div>
+          <div class="text-[10px] text-slate-500 font-mono truncate">static/voice_previews/${v.slug}.mp3 ${sizeLabel ? `(${sizeLabel})` : ''}</div>
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-1 border-t border-white/[0.05]">
+          <button type="button" onclick="previewMuseVoice('${escapeHtml(v.name)}', this, false)" class="flex-1 px-3 py-1.5 rounded-lg bg-[#2d2d2d] hover:bg-[#37373d] text-[#38bdf8] hover:text-white border border-[#3c3c3c] text-xs font-semibold flex items-center justify-center space-x-1.5 transition cursor-pointer">
+            <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
+            <span>Nghe thử</span>
+          </button>
+          ${v.isCached ? `<button type="button" onclick="deleteCachedVoicePreview('${v.slug}')" title="Xóa file đã lưu để tạo lại" class="px-2.5 py-1.5 rounded-lg bg-[#1e1e1e] hover:bg-rose-500/15 text-slate-400 hover:text-rose-300 border border-[#3c3c3c] text-xs transition cursor-pointer"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  if (window.lucide) lucide.createIcons();
+}
+
+async function deleteCachedVoicePreview(slug) {
+  try {
+    const res = await fetch(`/api/voices/preview/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error('Không xóa được file giọng.');
+    _cachedVoiceSlugs.delete(slug);
+    delete _cachedVoiceDetails[slug];
+    updateVoicesCountBadges();
+    renderVoicesManagerGrid();
+    showToast('Đã xóa bản nghe thử đã lưu.', 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
 
 function _voiceSlugClient(label) {
   return String(label || '')
@@ -4485,7 +4608,13 @@ async function previewMuseVoice(voicePromptOrId, btnEl, isInputId = false) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Không lấy được giọng nghe thử.');
 
-    if (data.slug) _cachedVoiceSlugs.add(data.slug);
+    if (data.slug) {
+      _cachedVoiceSlugs.add(data.slug);
+      updateVoicesCountBadges();
+      if (!data.cached) {
+        loadVoicesManager();
+      }
+    }
     const audio = new Audio(`${data.audio_url}?t=${Date.now()}`);
     _voicePreviewAudio = audio;
     _voicePreviewBtn = btnEl;

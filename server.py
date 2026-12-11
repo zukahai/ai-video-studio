@@ -34,10 +34,10 @@ from muse_ai.media import extract_session_ids, extract_video_refs, VideoRef
 
 BASE_DIR = Path(__file__).resolve().parent
 STATE_DIR = BASE_DIR / ".muse-state"
-VOICE_PREVIEWS_DIR = STATE_DIR / "voice_previews"
 OUTPUTS_DIR = BASE_DIR / "outputs"
 UPLOADS_DIR = BASE_DIR / "uploads"
 STATIC_DIR = BASE_DIR / "static"
+VOICE_PREVIEWS_DIR = STATIC_DIR / "voice_previews"
 MOVIES_DIR = OUTPUTS_DIR / "movies"
 
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -3250,11 +3250,27 @@ def _extract_audio_ref_from_events(events: list[Any]) -> Optional[VideoRef]:
 @app.get("/api/voices/cached")
 async def list_cached_voices():
     cached = []
+    details = {}
     if VOICE_PREVIEWS_DIR.exists():
-        for f in VOICE_PREVIEWS_DIR.glob("*.mp3"):
-            if f.stat().st_size > 1000:
+        for f in sorted(VOICE_PREVIEWS_DIR.glob("*.mp3")):
+            sz = f.stat().st_size
+            if sz > 1000:
                 cached.append(f.stem)
-    return {"status": "success", "cached": sorted(cached)}
+                details[f.stem] = {
+                    "size_bytes": sz,
+                    "filename": f.name,
+                    "audio_url": f"/api/voices/preview/{f.name}",
+                }
+    return {"status": "success", "cached": cached, "details": details}
+
+
+@app.delete("/api/voices/preview/{voice_slug}")
+async def delete_cached_voice_preview(voice_slug: str):
+    safe_slug = re.sub(r"[^a-z0-9_]+", "", voice_slug.lower())
+    target = VOICE_PREVIEWS_DIR / f"{safe_slug}.mp3"
+    if target.exists():
+        target.unlink()
+    return {"status": "success", "slug": safe_slug}
 
 
 @app.get("/api/voices/preview/{voice_slug}.mp3")
