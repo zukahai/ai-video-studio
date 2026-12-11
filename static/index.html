@@ -2331,16 +2331,16 @@
 
       <div class="p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-xs text-amber-300 flex items-start space-x-2">
         <i data-lucide="globe" class="w-4 h-4 text-amber-400 shrink-0 mt-0.5"></i>
-        <span><b>Lưu ý:</b> Hãy bật VPN sang Mỹ (US) trên máy tính trước khi bấm gửi mã OTP.</span>
+        <span><b>Lưu ý:</b> Hãy bật VPN sang Mỹ (US), Singapore, Canada hoặc Nhật Bản trên máy tính trước khi bấm gửi mã OTP.</span>
       </div>
 
       <div id="otp-step-1" class="space-y-4">
         <div>
-          <label class="block text-xs font-medium text-slate-300 mb-1">Email tài khoản</label>
-          <input type="email" id="auth-email-input" placeholder="nhap_email_cua_ban@gmail.com" class="w-full bg-surface-950 border border-surface-600 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400 transition">
+          <label class="block text-xs font-medium text-slate-300 mb-1">Email tài khoản (dán 1 hoặc nhiều dòng <code class="text-sky-300">email|pass|2fa</code>)</label>
+          <textarea id="auth-email-input" rows="4" onkeydown="if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();requestOtp();}" placeholder="email@gmail.com&#10;hoặc dán nhiều dòng:&#10;email1|mật khẩu|mã_2fa&#10;email2|mật khẩu|mã_2fa" class="w-full bg-surface-950 border border-surface-600 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400 transition font-mono"></textarea>
         </div>
         <button onclick="requestOtp()" id="btn-request-otp" class="w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-sm font-bold shadow-lg shadow-sky-600/25 transition flex items-center justify-center space-x-2">
-          <span>Gửi mã xác thực OTP</span>
+          <span>Gửi mã xác thực OTP / Đăng nhập nhanh</span>
         </button>
       </div>
 
@@ -2551,8 +2551,8 @@
           <i data-lucide="shield-alert" class="w-6 h-6"></i>
         </div>
         <div>
-          <h3 class="font-bold text-base text-white">Yêu cầu bật VPN sang USA</h3>
-          <p class="text-xs text-slate-400">VPN trình duyệt hiện tại chưa phải Hoa Kỳ (USA)</p>
+          <h3 class="font-bold text-base text-white">Yêu cầu bật VPN</h3>
+          <p class="text-xs text-slate-400">VPN trình duyệt hiện tại chưa thuộc USA, Singapore, Canada hoặc Nhật Bản</p>
         </div>
       </div>
       <div id="vpn-usa-detail" class="p-3 rounded-xl bg-[#1e1e1e] border border-[#3c3c3c] text-xs text-slate-300 leading-relaxed">
@@ -2611,7 +2611,7 @@
     </div>
   </div>
 
-<script src="/static/app.js?v=20261129_1"></script>
+<script src="/static/app.js?v=20261208_1"></script>
   <script>
     lucide.createIcons();
   </script>

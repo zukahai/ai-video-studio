@@ -796,20 +796,203 @@ function hideModalMsg() {
   document.getElementById('modal-msg').classList.add('hidden');
 }
 
+function parseQuickAccountLine(raw) {
+  const parts = String(raw || '').trim().split('|').map(s => s.trim());
+  if (parts.length >= 2 && parts[0].includes('@') && parts[1]) {
+    return {
+      email: parts[0],
+      password: parts[1],
+      totpSecret: parts[2] || '',
+      extra: parts[3] || '',
+    };
+  }
+  return null;
+}
+
+function _base32ToBytes(base32) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const cleaned = String(base32 || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (let i = 0; i < cleaned.length; i++) {
+    const idx = alphabet.indexOf(cleaned[i]);
+    if (idx === -1) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+async function generateTotpCode(secret) {
+  const keyBytes = _base32ToBytes(secret);
+  if (!keyBytes.length) throw new Error('Mã 2FA Secret không hợp lệ.');
+
+  const counter = Math.floor(Date.now() / 1000 / 30);
+  const counterBuf = new ArrayBuffer(8);
+  const view = new DataView(counterBuf);
+  view.setUint32(0, Math.floor(counter / 0x100000000), false);
+  view.setUint32(4, counter >>> 0, false);
+
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-1' },
+    false,
+    ['sign']
+  );
+  const hmac = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, counterBuf));
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binary =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(binary % 1000000).padStart(6, '0');
+}
+
+async function _loginSingleQuickAccount(quick, onStatus) {
+  const email = quick.email;
+  if (onStatus) onStatus('Đang khởi tạo phiên...');
+  const res = await fetch('/api/auth/request-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, region: 'US' }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Không thể gửi mã OTP.');
+
+  if (onStatus) onStatus('Đang đăng nhập mật khẩu...');
+  const pwdRes = await fetch('/api/auth/verify-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: quick.password }),
+  });
+  const pwdData = await pwdRes.json();
+  if (!pwdRes.ok) throw new Error(pwdData.detail || 'Đăng nhập bằng mật khẩu thất bại.');
+
+  if (pwdData.status === 'two_factor_required') {
+    const methods = Array.isArray(pwdData.methods) ? pwdData.methods : [];
+    if (!quick.totpSecret || methods.length === 0) {
+      return { status: 'two_factor_required', methods };
+    }
+    const totpMethod = methods.find(m => m.method_type !== 'SMS' && m.method_type !== 'RECOVERY_CODES') || methods[0];
+    if (onStatus) onStatus('Đang lấy mã 2FA & xác thực...');
+    const code2fa = await generateTotpCode(quick.totpSecret);
+    const tfaRes = await fetch('/api/auth/verify-two-factor', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ method_id: totpMethod.method_id || '', code: code2fa }),
+    });
+    const tfaData = await tfaRes.json();
+    if (!tfaRes.ok) {
+      const err = new Error(tfaData.detail || `Xác thực 2FA thất bại (mã vừa tạo: ${code2fa}).`);
+      err.twoFactorMethods = methods;
+      throw err;
+    }
+    if (tfaData.status === 'two_factor_required') {
+      return { status: 'two_factor_required', methods: tfaData.methods || methods };
+    }
+  }
+
+  return { status: 'success' };
+}
+
 async function requestOtp() {
-  const email = document.getElementById('auth-email-input').value.trim();
-  if (!email || !email.includes('@')) {
-    showModalMsg('Vui lòng nhập địa chỉ email hợp lệ.');
+  const rawInput = document.getElementById('auth-email-input').value.trim();
+  const lines = rawInput.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) {
+    showModalMsg('Vui lòng nhập email hoặc dán danh sách email|mật khẩu|2fa.');
     return;
   }
 
   const btn = document.getElementById('btn-request-otp');
   const orig = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = `<span class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span><span>Đang gửi mã...</span>`;
   hideModalMsg();
 
+  // Chế độ nhập nhiều tài khoản (từ 2 dòng trở lên)
+  if (lines.length > 1) {
+    const parsedList = [];
+    for (let i = 0; i < lines.length; i++) {
+      const q = parseQuickAccountLine(lines[i]);
+      if (!q || !q.email || !q.email.includes('@') || !q.password) {
+        showModalMsg(`Dòng ${i + 1} không hợp lệ (cần dạng email|mật khẩu|2fa): ${lines[i]}`);
+        btn.disabled = false;
+        btn.innerHTML = orig;
+        return;
+      }
+      parsedList.push(q);
+    }
+
+    const okEmails = [];
+    const failedList = [];
+    try {
+      for (let i = 0; i < parsedList.length; i++) {
+        const q = parsedList[i];
+        try {
+          const result = await _loginSingleQuickAccount(q, (stepMsg) => {
+            btn.innerHTML = `<span class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span><span>[${i + 1}/${parsedList.length}] ${q.email}: ${stepMsg}</span>`;
+          });
+          if (result.status === 'two_factor_required') {
+            failedList.push(`${q.email} (thiếu mã 2FA)`);
+          } else {
+            okEmails.push(q.email);
+          }
+        } catch (err) {
+          failedList.push(`${q.email} (${err.message || 'Lỗi'})`);
+        }
+      }
+
+      if (failedList.length === 0) {
+        showModalMsg(`Đã đăng nhập thành công ${okEmails.length}/${parsedList.length} tài khoản!`, false);
+        onAuthLoginSuccess();
+        return;
+      }
+
+      if (okEmails.length > 0) {
+        if (typeof checkAuthStatus === 'function') checkAuthStatus(true);
+        if (typeof loadMuseAccounts === 'function') loadMuseAccounts();
+      }
+      showModalMsg(`Thành công ${okEmails.length}/${parsedList.length}. Lỗi: ${failedList.join(' | ')}`, okEmails.length > 0 && failedList.length === 0);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = orig;
+    }
+    return;
+  }
+
+  // Chế độ 1 tài khoản (email thường hoặc email|pass|2fa)
+  const singleLine = lines[0];
+  const quick = parseQuickAccountLine(singleLine);
+  const email = quick ? quick.email : singleLine;
+
+  if (!email || !email.includes('@')) {
+    showModalMsg('Vui lòng nhập địa chỉ email hợp lệ (hoặc dạng email|mật khẩu|2fa).');
+    btn.disabled = false;
+    btn.innerHTML = orig;
+    return;
+  }
+
+  btn.innerHTML = `<span class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span><span>${quick ? 'Đang khởi tạo phiên...' : 'Đang gửi mã...'}</span>`;
+
   try {
+    if (quick) {
+      const result = await _loginSingleQuickAccount(quick, (stepMsg) => {
+        btn.innerHTML = `<span class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span><span>${stepMsg}</span>`;
+      });
+      if (result.status === 'two_factor_required') {
+        showTwoFactorSelectStep(result.methods || []);
+        return;
+      }
+      onAuthLoginSuccess();
+      return;
+    }
+
     const res = await fetch('/api/auth/request-otp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -821,11 +1004,25 @@ async function requestOtp() {
     document.getElementById('otp-step-1').classList.add('hidden');
     document.getElementById('otp-step-2').classList.remove('hidden');
     showModalMsg(`Đã gửi mã OTP tới ${email}. Vui lòng kiểm tra hộp thư!`, false);
+    document.getElementById('auth-otp-input')?.focus();
   } catch (err) {
+    if (err.twoFactorMethods) {
+      showTwoFactorSelectStep(err.twoFactorMethods);
+    }
     showModalMsg(err.message);
   } finally {
     btn.disabled = false;
     btn.innerHTML = orig;
+  }
+}
+
+function restoreExpiredAccount(email) {
+  if (!email) return;
+  openAuthModal();
+  const emailInput = document.getElementById('auth-email-input');
+  if (emailInput) {
+    emailInput.value = email;
+    emailInput.focus();
   }
 }
 
@@ -7236,6 +7433,17 @@ function initThemeSystem() {
   applyStudioFontSize(savedFont, false);
 }
 
+const ALLOWED_VPN_COUNTRIES = {
+  US: 'USA',
+  USA: 'USA',
+  SG: 'Singapore',
+  SGP: 'Singapore',
+  CA: 'Canada',
+  CAN: 'Canada',
+  JP: 'Nhật Bản',
+  JPN: 'Nhật Bản',
+};
+
 async function _fetchBrowserGeoIp() {
   const providers = [
     async () => {
@@ -7268,7 +7476,7 @@ async function _fetchBrowserGeoIp() {
     try {
       const info = await fn();
       if (info && info.country) {
-        if (info.country === 'US' || info.country === 'USA') return info;
+        if (ALLOWED_VPN_COUNTRIES[info.country]) return info;
         if (!firstResult) firstResult = info;
       }
     } catch (_) {}
@@ -7303,23 +7511,23 @@ async function checkBrowserVpnUsa(manual = false) {
     return;
   }
 
-  const isUsa = geo.country === 'US' || geo.country === 'USA';
-  if (isUsa) {
+  const allowedLabel = ALLOWED_VPN_COUNTRIES[geo.country];
+  if (allowedLabel) {
     if (statusEl) {
-      statusEl.innerText = `USA (${geo.ip || 'OK'})`;
+      statusEl.innerText = `${allowedLabel} (${geo.ip || 'OK'})`;
       statusEl.className = 'text-emerald-300 font-bold';
     }
     if (modal) modal.classList.add('hidden');
     if (manual) {
-      showToast(`Đã xác nhận VPN trình duyệt đang ở USA (${geo.ip}).`, 'success');
+      showToast(`Đã xác nhận VPN trình duyệt đang ở ${allowedLabel} (${geo.ip}).`, 'success');
     }
   } else {
     if (statusEl) {
-      statusEl.innerText = `${geo.country} (Chưa phải USA)`;
+      statusEl.innerText = `${geo.country} (Chưa hợp lệ)`;
       statusEl.className = 'text-amber-300 font-bold';
     }
     if (detailEl) {
-      detailEl.innerHTML = `IP trình duyệt hiện tại: <b class="text-white">${escapeHtml(geo.ip || 'N/A')}</b> — Quốc gia: <b class="text-amber-300">${escapeHtml(geo.countryName || geo.country)} (${escapeHtml(geo.country)})</b>.<br/>Vui lòng bật VPN trên trình duyệt sang <b>Hoa Kỳ (USA)</b> rồi bấm <b>Kiểm tra lại VPN</b>.`;
+      detailEl.innerHTML = `IP trình duyệt hiện tại: <b class="text-white">${escapeHtml(geo.ip || 'N/A')}</b> — Quốc gia: <b class="text-amber-300">${escapeHtml(geo.countryName || geo.country)} (${escapeHtml(geo.country)})</b>.<br/>Vui lòng bật VPN trên trình duyệt sang <b>Hoa Kỳ (USA), Singapore, Canada hoặc Nhật Bản</b> rồi bấm <b>Kiểm tra lại VPN</b>.`;
     }
     if (modal) {
       modal.classList.remove('hidden');
@@ -7770,30 +7978,31 @@ async function toggleMuseAccountEnabled(accId, enabled) {
 }
 
 const _checkingCapIds = new Set();
+const _checkingCapStage = new Map();
 
 async function checkAllAccountsCapabilities() {
   const btn = document.getElementById('btn-check-all-capabilities');
   const orig = btn ? btn.innerHTML : '';
-  const list = _accountsState.accounts || [];
-  list.forEach(a => _checkingCapIds.add(a.id));
-  renderAccountsList();
+  const list = (_accountsState.accounts || []).filter(a => a && a.id);
+  if (list.length === 0) return;
+
   if (btn) {
     btn.disabled = true;
-    btn.innerHTML = `<span class="w-3.5 h-3.5 border-2 border-sky-300 border-t-transparent rounded-full animate-spin"></span><span>Đang kiểm tra...</span>`;
+    btn.innerHTML = `<span class="w-3.5 h-3.5 border-2 border-sky-300 border-t-transparent rounded-full animate-spin"></span><span>Đang kiểm tra (${list.length} TK)...</span>`;
   }
   try {
-    const res = await fetch('/api/accounts/check-capabilities', { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Kiểm tra khả năng tài khoản thất bại.');
-    const caps = data.capabilities || {};
-    (_accountsState.accounts || []).forEach(a => {
-      if (caps[a.id]) a.capabilities = caps[a.id];
-    });
-    if (typeof showToast === 'function') showToast('Đã kiểm tra xong khả năng Video / Ảnh / Chat!', 'success');
+    const results = await Promise.all(list.map(a => checkSingleAccountCapabilities(a.id, true)));
+    const okCount = results.filter(Boolean).length;
+    if (okCount === 0) {
+      if (typeof showToast === 'function') showToast('Không kiểm tra được tài khoản nào (vui lòng kiểm tra lại server).', 'error');
+    } else if (okCount < list.length) {
+      if (typeof showToast === 'function') showToast(`Đã kiểm tra ${okCount}/${list.length} tài khoản.`, 'warning');
+    } else {
+      if (typeof showToast === 'function') showToast('Đã kiểm tra xong khả năng Video / Ảnh / Chat!', 'success');
+    }
   } catch (err) {
     if (typeof showToast === 'function') showToast(err.message || 'Lỗi kiểm tra tài khoản', 'error');
   } finally {
-    _checkingCapIds.clear();
     if (btn) {
       btn.disabled = false;
       btn.innerHTML = orig;
@@ -7802,26 +8011,49 @@ async function checkAllAccountsCapabilities() {
   }
 }
 
-async function checkSingleAccountCapabilities(accId) {
+async function checkSingleAccountCapabilities(accId, silent = false) {
   if (!accId || _checkingCapIds.has(accId)) return;
   _checkingCapIds.add(accId);
-  renderAccountsList();
+  const steps = ['video', 'image', 'chat'];
   try {
-    const res = await fetch(`/api/accounts/${encodeURIComponent(accId)}/check-capabilities`, { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Kiểm tra thất bại.');
-    const acc = (_accountsState.accounts || []).find(a => a.id === accId);
-    if (acc && data.capabilities) acc.capabilities = data.capabilities;
-    if (typeof showToast === 'function') showToast('Đã kiểm tra xong tài khoản.', 'success');
+    for (const capKey of steps) {
+      _checkingCapStage.set(accId, capKey);
+      renderAccountsList();
+      const res = await fetch(`/api/accounts/${encodeURIComponent(accId)}/check-capability`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ capability: capKey }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `Kiểm tra ${capKey} thất bại.`);
+      const acc = (_accountsState.accounts || []).find(a => a.id === accId);
+      if (acc) {
+        if (data.capabilities) {
+          acc.capabilities = data.capabilities;
+        } else if (data.result) {
+          acc.capabilities = Object.assign({}, acc.capabilities || {}, { [capKey]: data.result });
+        }
+      }
+    }
+    if (!silent && typeof showToast === 'function') showToast('Đã kiểm tra xong tài khoản.', 'success');
+    return true;
   } catch (err) {
-    if (typeof showToast === 'function') showToast(err.message || 'Lỗi kiểm tra', 'error');
+    if (!silent && typeof showToast === 'function') showToast(err.message || 'Lỗi kiểm tra', 'error');
+    return false;
   } finally {
+    _checkingCapStage.delete(accId);
     _checkingCapIds.delete(accId);
     renderAccountsList();
   }
 }
 
-function _renderAccountCapPill(label, capObj) {
+function _renderAccountCapPill(label, capObj, isChecking = false) {
+  if (isChecking) {
+    return `<span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200 border border-sky-400 ring-1 ring-sky-400/70 shadow-[0_0_12px_rgba(56,189,248,0.65)] font-semibold animate-pulse" title="Đang kiểm tra ${label}...">
+      <span class="w-2 h-2 border border-sky-300 border-t-transparent rounded-full animate-spin"></span>
+      <span>${label}</span>
+    </span>`;
+  }
   if (!capObj) {
     return `<span class="text-[10px] px-1.5 py-0.5 rounded bg-[#1a1c20] text-slate-400 border border-[#333333]" title="Chưa kiểm tra ${label}">${label}</span>`;
   }
@@ -7903,12 +8135,13 @@ function renderAccountsList() {
 
     const caps = acc.capabilities || null;
     const isCheckingCap = _checkingCapIds.has(acc.id);
+    const activeStage = _checkingCapStage.get(acc.id) || '';
     const capsRowHtml = `
       <div class="flex items-center justify-between gap-1.5 pt-0.5">
         <div class="flex items-center gap-1 flex-wrap">
-          ${_renderAccountCapPill('Video', caps && caps.video)}
-          ${_renderAccountCapPill('Ảnh', caps && caps.image)}
-          ${_renderAccountCapPill('Chat', caps && caps.chat)}
+          ${_renderAccountCapPill('Video', caps && caps.video, activeStage === 'video')}
+          ${_renderAccountCapPill('Ảnh', caps && caps.image, activeStage === 'image')}
+          ${_renderAccountCapPill('Chat', caps && caps.chat, activeStage === 'chat')}
         </div>
         <button type="button" onclick="checkSingleAccountCapabilities('${escapeHtml(acc.id)}')" ${isCheckingCap ? 'disabled' : ''} class="px-2 py-0.5 rounded bg-[#252526] hover:bg-[#333333] border border-[#3c3c3c] text-[10px] text-sky-300 font-semibold cursor-pointer disabled:opacity-50 shrink-0 transition" title="Kiểm tra riêng tài khoản này">
           ${isCheckingCap ? 'Đang KT...' : 'Kiểm tra'}
@@ -7962,6 +8195,12 @@ function renderAccountsList() {
         ${inviteCodeHtml}
         ${capsRowHtml}
         <div class="flex items-center justify-between pt-1 gap-2">
+          ${acc.is_alive === false
+            ? `<button type="button" onclick="restoreExpiredAccount('${escapeHtml(acc.email)}')" class="py-1.5 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-white border border-amber-500/40 text-[11px] font-semibold transition cursor-pointer flex items-center justify-center gap-1 shrink-0" title="Gửi mã OTP để khôi phục phiên đăng nhập">
+                 <i data-lucide="rotate-ccw" class="w-3 h-3"></i>
+                 <span>Khôi phục</span>
+               </button>`
+            : ''}
           ${!isActive
             ? `<button type="button" onclick="switchMuseAccount('${escapeHtml(acc.id)}')" class="flex-1 py-1.5 px-2.5 rounded-lg bg-[#2d2d2d] hover:bg-[#0078d4] text-[11px] font-semibold text-slate-200 hover:text-white transition cursor-pointer">Đặt làm chính</button>`
             : `<span class="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-500/10 text-[11px] font-semibold text-emerald-400 text-center">✓ Tài khoản chính</span>`}

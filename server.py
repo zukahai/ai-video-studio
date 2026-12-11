@@ -542,6 +542,26 @@ async def clear_activity_logs():
     return {"status": "success"}
 
 
+def _record_account_capability_outcome(acc_id: str, feature: str, ok: bool, reason: str = "") -> None:
+    cap_name = "chat" if feature == "script" else feature
+    if cap_name not in ("chat", "image", "video"):
+        return
+    try:
+        cfg = load_accounts_config()
+        caps = cfg.get("capabilities") or {}
+        acc_caps = dict(caps.get(acc_id) or {})
+        acc_caps[cap_name] = {
+            "ok": bool(ok),
+            "reason": "" if ok else str(reason or "Không khả dụng")[:240],
+        }
+        acc_caps["checked_at"] = time.time()
+        caps[acc_id] = acc_caps
+        cfg["capabilities"] = caps
+        save_accounts_config(cfg)
+    except Exception as exc:
+        logger.debug(f"Could not update capability for {acc_id}/{cap_name}: {exc}")
+
+
 async def run_with_account_failover(feature: str, fn, log_context: Optional[dict[str, Any]] = None):
     cfg_now = load_accounts_config()
     if cfg_now.get("prefer_weekly_tokens", True):
@@ -577,6 +597,7 @@ async def run_with_account_failover(feature: str, fn, log_context: Optional[dict
                 _auth_status_cache["data"] = None
                 switched_active = True
             result = await fn(client, aid)
+            _record_account_capability_outcome(aid, feature, True)
             elapsed_ms = int((time.monotonic() - attempt_started) * 1000)
             out_urls: list[str] = []
             if isinstance(result, dict):
@@ -606,8 +627,11 @@ async def run_with_account_failover(feature: str, fn, log_context: Optional[dict
                 if idx > 0:
                     result["failover_used"] = True
             return result
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             last_exc = exc
+            _record_account_capability_outcome(acc_id, feature, False, str(exc))
             elapsed_ms = int((time.monotonic() - attempt_started) * 1000)
             append_activity_log(
                 account_id=acc_id,
@@ -2541,19 +2565,12 @@ class AccountToggleModel(BaseModel):
     enabled: bool = True
 
 
-async def _probe_single_account_capabilities(acc_id: str) -> dict[str, Any]:
-    try:
-        client = await get_client_for_account(acc_id)
-    except Exception as exc:
-        err_str = str(exc)[:200]
-        return {
-            "chat": {"ok": False, "reason": err_str},
-            "image": {"ok": False, "reason": err_str},
-            "video": {"ok": False, "reason": err_str},
-            "checked_at": time.time(),
-        }
+class AccountCapabilityCheckModel(BaseModel):
+    capability: str
 
-    async def _probe_chat() -> dict[str, Any]:
+
+async def _probe_single_capability(client: Any, cap_name: str) -> dict[str, Any]:
+    if cap_name == "chat":
         try:
             sid = str(uuid.uuid4())
             await client.chat_stream(
@@ -2578,7 +2595,7 @@ async def _probe_single_account_capabilities(acc_id: str) -> dict[str, Any]:
         except Exception as exc:
             return {"ok": False, "reason": str(exc)[:200]}
 
-    async def _probe_image() -> dict[str, Any]:
+    if cap_name == "image":
         try:
             sid = str(uuid.uuid4())
             events = await client.chat_stream(
@@ -2593,7 +2610,7 @@ async def _probe_single_account_capabilities(acc_id: str) -> dict[str, Any]:
         except Exception as exc:
             return {"ok": False, "reason": str(exc)[:200]}
 
-    async def _probe_video() -> dict[str, Any]:
+    if cap_name == "video":
         try:
             res = await client.generate_video(
                 prompt="Tạo 1 video ngắn 3 giây cảnh bầu trời xanh có mây trôi nhẹ.",
@@ -2608,9 +2625,24 @@ async def _probe_single_account_capabilities(acc_id: str) -> dict[str, Any]:
         except Exception as exc:
             return {"ok": False, "reason": str(exc)[:200]}
 
-    chat_res = await _probe_chat()
-    image_res = await _probe_image()
-    video_res = await _probe_video()
+    raise HTTPException(status_code=400, detail=f"Tính năng '{cap_name}' không hợp lệ.")
+
+
+async def _probe_single_account_capabilities(acc_id: str) -> dict[str, Any]:
+    try:
+        client = await get_client_for_account(acc_id)
+    except Exception as exc:
+        err_str = str(exc)[:200]
+        return {
+            "chat": {"ok": False, "reason": err_str},
+            "image": {"ok": False, "reason": err_str},
+            "video": {"ok": False, "reason": err_str},
+            "checked_at": time.time(),
+        }
+
+    chat_res = await _probe_single_capability(client, "chat")
+    image_res = await _probe_single_capability(client, "image")
+    video_res = await _probe_single_capability(client, "video")
     return {
         "chat": chat_res,
         "image": image_res,
@@ -2647,6 +2679,31 @@ async def check_single_account_capabilities(acc_id: str):
     cfg["capabilities"] = caps
     save_accounts_config(cfg)
     return {"status": "success", "account_id": aid, "capabilities": cap}
+
+
+@app.post("/api/accounts/{acc_id}/check-capability")
+async def check_single_account_one_capability(acc_id: str, req: AccountCapabilityCheckModel):
+    aid = _safe_account_id(acc_id)
+    cap_name = (req.capability or "").strip().lower()
+    if cap_name not in ("chat", "image", "video"):
+        raise HTTPException(status_code=400, detail="capability phải là chat, image hoặc video.")
+    saved = list_saved_account_ids()
+    if aid not in saved:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy tài khoản '{aid}'.")
+    try:
+        client = await get_client_for_account(aid)
+        res = await _probe_single_capability(client, cap_name)
+    except Exception as exc:
+        res = {"ok": False, "reason": str(exc)[:200]}
+    cfg = load_accounts_config()
+    caps = cfg.get("capabilities") or {}
+    acc_caps = dict(caps.get(aid) or {})
+    acc_caps[cap_name] = res
+    acc_caps["checked_at"] = time.time()
+    caps[aid] = acc_caps
+    cfg["capabilities"] = caps
+    save_accounts_config(cfg)
+    return {"status": "success", "account_id": aid, "capability": cap_name, "result": res, "capabilities": acc_caps}
 
 
 @app.post("/api/accounts/{acc_id}/toggle")

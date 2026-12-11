@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import html as html_lib
 import json
@@ -491,7 +492,17 @@ class MuseAuth:
     async def bootstrap_hatch(self, *, wake: bool = True) -> MuseBootstrap:
         bootstrap = await self.bootstrap_page()
         if wake:
-            await self.wake_vm(bootstrap)
+            try:
+                await self.wake_vm(bootstrap)
+            except MuseAuthError as exc:
+                if "HTTP 409" not in str(exc):
+                    raise
+                await asyncio.sleep(1.5)
+                try:
+                    await self.wake_vm(bootstrap, retry_count=1)
+                except MuseAuthError as exc2:
+                    if "HTTP 409" not in str(exc2):
+                        raise
         return await self.refresh_hatch_token(bootstrap)
 
     async def save_cookies(self, path: str | Path | None = None) -> None:
