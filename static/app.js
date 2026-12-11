@@ -4593,29 +4593,11 @@ async function previewMuseVoice(voicePromptOrId, btnEl, isInputId = false) {
     if (_voicePreviewBtn) _resetVoicePreviewBtn(_voicePreviewBtn);
   }
 
-  if (btnEl) {
-    btnEl.disabled = true;
-    btnEl.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Đang tải...</span>`;
-    if (window.lucide) lucide.createIcons();
-  }
+  const slug = _voiceSlugClient(cleanName);
 
-  try {
-    const res = await fetch('/api/voices/preview', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ voice_name: cleanName }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || 'Không lấy được giọng nghe thử.');
-
-    if (data.slug) {
-      _cachedVoiceSlugs.add(data.slug);
-      updateVoicesCountBadges();
-      if (!data.cached) {
-        loadVoicesManager();
-      }
-    }
-    const audio = new Audio(`${data.audio_url}?t=${Date.now()}`);
+  const startPlayback = async (audioSrc, fromCache, isNewlyGenerated = false) => {
+    const srcWithBust = isNewlyGenerated ? `${audioSrc}?t=${Date.now()}` : audioSrc;
+    const audio = new Audio(srcWithBust);
     _voicePreviewAudio = audio;
     _voicePreviewBtn = btnEl;
 
@@ -4642,11 +4624,47 @@ async function previewMuseVoice(voicePromptOrId, btnEl, isInputId = false) {
     };
     await audio.play();
     showToast(
-      data.cached
+      fromCache
         ? `🔊 Đang phát giọng ${cleanName} (đã lưu sẵn)`
         : `🔊 Đã tạo & lưu giọng ${cleanName} từ MuseAI`,
       'success'
     );
+  };
+
+  // Fast path: if already cached locally, play static file immediately without backend round-trip
+  if (slug && _cachedVoiceSlugs.has(slug)) {
+    try {
+      await startPlayback(`/static/voice_previews/${slug}.mp3`, true, false);
+      return;
+    } catch (_) {
+      // Fall through to POST /api/voices/preview if static file is missing
+      _cachedVoiceSlugs.delete(slug);
+    }
+  }
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Đang tải...</span>`;
+    if (window.lucide) lucide.createIcons();
+  }
+
+  try {
+    const res = await fetch('/api/voices/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice_name: cleanName }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Không lấy được giọng nghe thử.');
+
+    if (data.slug) {
+      _cachedVoiceSlugs.add(data.slug);
+      updateVoicesCountBadges();
+      if (!data.cached) {
+        loadVoicesManager();
+      }
+    }
+    await startPlayback(data.audio_url, Boolean(data.cached), !data.cached);
   } catch (err) {
     _resetVoicePreviewBtn(btnEl);
     showToast(err.message || 'Lỗi nghe thử giọng đọc.', 'error');
