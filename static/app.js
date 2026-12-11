@@ -4153,12 +4153,21 @@ function renderMovieCharacters() {
         <textarea rows="4" oninput="updateCharacterDesc('${char.id}', this.value)" placeholder="Chi tiết ngoại hình, độ tuổi, khuôn mặt, áo quần..." class="w-full bg-surface-950/80 border border-surface-600 focus:border-cyan-400 rounded-lg p-2 text-xs text-slate-200 focus:outline-none resize-y leading-relaxed">${escapeHtml(char.description || '')}</textarea>
       </div>
 
-      <div>
-        <label class="text-[10px] font-semibold text-[#9cdcfe] mb-1 flex items-center space-x-1">
+      <div class="space-y-1.5">
+        <label class="text-[10px] font-semibold text-[#9cdcfe] flex items-center space-x-1">
           <i data-lucide="mic" class="w-3 h-3"></i>
           <span>Giọng nói đặc trưng (đồng bộ xuyên suốt phim):</span>
         </label>
-        <input type="text" value="${escapeHtml(char.voice_prompt || '')}" oninput="updateCharacterVoice('${char.id}', this.value)" placeholder="VD: Giọng bé trai 10 tuổi trong trẻo, lanh lợi, nói nhanh vừa phải..." class="w-full bg-surface-950/80 border border-surface-600 focus:border-cyan-400 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
+        <div class="flex items-center space-x-1.5">
+          <select id="char-voice-select-${char.id}" onchange="selectCharacterVoicePreset('${char.id}', this.value)" class="flex-1 min-w-0 bg-surface-950/90 border border-surface-600 focus:border-cyan-400 rounded-lg px-2 py-1.5 text-xs text-slate-200 focus:outline-none cursor-pointer">
+            ${buildVoiceOptionsHtml(char.voice_prompt)}
+          </select>
+          <button type="button" onclick="previewMuseVoice('char-voice-select-${char.id}', this, true)" class="px-2.5 py-1.5 rounded-lg bg-[#2d2d2d] hover:bg-[#37373d] text-[#38bdf8] hover:text-white border border-[#3c3c3c] text-[11px] font-semibold flex items-center space-x-1 shrink-0 transition cursor-pointer" title="Nghe thử giọng đọc mẫu">
+            <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
+            <span>Nghe thử</span>
+          </button>
+        </div>
+        <input id="char-voice-input-${char.id}" type="text" value="${escapeHtml(char.voice_prompt || '')}" oninput="updateCharacterVoice('${char.id}', this.value)" placeholder="VD: Fluid Hammock — Casual (Nam) hoặc mô tả giọng tùy chỉnh..." class="w-full bg-surface-950/80 border border-surface-600 focus:border-cyan-400 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
       </div>
 
       <!-- Reference Images & Paste Zone -->
@@ -4243,6 +4252,275 @@ function updateCharacterDesc(charId, newDesc) {
   if (char) {
     char.description = newDesc;
     saveMovieStateCache();
+  }
+}
+
+// ==================== VOICE CATALOG & PREVIEW ====================
+const MUSE_VOICES_MALE = [
+  'Questioning Satchel — Curious',
+  'Kindhearted Jetty — Confident',
+  'Tenacious Mooring — Resolute',
+  'Zealous Harbor — Booming',
+  'Helio — Friendly',
+  'Neighborly Syrup — Fast',
+  'Boomy Mountain — Regal',
+  'Engaging Plum — Engaging',
+  'Fluid Hammock — Casual',
+  'Gruff Brick — Easy',
+  'Loud Gravel — Raspy',
+  'Polished Coin — Professional',
+  'Satiny Moon — Soothing',
+  'Husky Campfire — Warm',
+  'Warm Pebble — Professional',
+  'Burnished Trophy — Enthusiastic',
+  'Confident Trumpet — Storyteller',
+  'Wise Lighthouse — Wise',
+  'Calm Bridge — Uneasy',
+  'Intense Cymbal — Villain',
+  'Tender Cushion — Warm',
+  'Blustery Gong — Reedy',
+  'Solemn Pillar — Warm',
+  'Neighborly Gate — Friendly',
+  'Rumpled Armchair — Avuncular',
+  'Wry Noodle — Relaxed',
+  'Prudent Seed — Businesslike',
+  'Grumpy Cloud — Husky',
+  'Thoughtful Boot — Thoughtful',
+  'Snooty Chalk — Clear',
+  'Chatty Porch — Chatty',
+  'Smooth Handshake — Warm',
+  'Gracious Scarf — Helpful',
+  'Affirming Hearth — Helpful',
+  'Piqued Gravel — Intrigued',
+  'Paternal Toolbox — Compassionate',
+  'Lofty Throne — Candid',
+  'Caring Umbrella — Caring',
+  'Surprised Firework — Irritated',
+  'Cranky Sandpaper — Raspy',
+  'Cozy Booth — Husky',
+  'Weary Suitcase — Raspy',
+  'Loyal Backpack — Helpful',
+  'Resonant Lantern — Didactic',
+  'Nervy Eggshell — Nasal',
+  'Gentle Towel — Growling',
+  'Nervy Windsock — Thin',
+  'Plainspoken Megaphone — Matter-of-fact',
+  'Startled Popcorn — Expressive',
+  'Upbeat Buoy — Enthusiastic',
+];
+
+const MUSE_VOICES_FEMALE = [
+  'Glad Kite — Measured',
+  'Aria — Warm',
+  'Soothing Ribbon — Polished',
+  'Lilting Swing — Light',
+  'Bubbly Pompom — Energetic',
+  'Cheeky Bubble — Bright',
+  'Homespun Basket — Kindly',
+  'Coppery Crown — Queen',
+  'Dynamic Sparkler — Dynamic',
+  'Zippy Cork — Bright',
+  'Regal Icicle — Queen',
+  'Mellow Saxophone — Friendly',
+  'Sunny Apricot — Friendly',
+  'Spirited Firecracker — Enthusiastic',
+  'Playful Whistle — Nervous',
+  'Giddy Confetti — Bright',
+  'Jovial Cello — Friendly',
+  'Measured Clock — Warm',
+  'Huffy Kettle — Airy',
+  'Teasing Pin — Friendly',
+  'Breezy Skateboard — Youthful',
+  'Quizzical Doorway — Intrigued',
+  'Decisive Hammer — Sharp-edged',
+  'Quick Scissors — Bright',
+  'Concerned Cushion — Concerned',
+  'Practical Map — Nasal',
+  'Curious Ladder — Curious',
+  'Questioning Candle — Questioning',
+  'Harried Postcard — Raspy',
+  'Precise Window — Professional',
+  'Direct Thorn — Warm',
+  'Composed Pendulum — Reassuring',
+  'Engaged Bench — Interested',
+  'Doting Cradle — Loving',
+  'Peppery Flare — Clear',
+  'Lively Cave — Dark',
+  'Mysterious Candle — Fortune Teller',
+  'Nurturing Meadow — Gentle',
+  'Tranquil Saucer — Princess',
+  'Astute Quill — Wise',
+  'Wistful Charm — Smoky',
+  'Moody Archway — Smooth',
+  'Elegant Pendant — Smooth',
+  'Homey Slipper — Warm',
+  'Restful Harbor — Soothing',
+  'Sparkling Kite — Energetic',
+  'Animated Cymbal — Intense',
+  'Tranquil Basket — Animated',
+  'Eager Feather — Nervous',
+  'Giggly Bell — Energetic',
+];
+
+let _cachedVoiceSlugs = new Set();
+let _voicePreviewAudio = null;
+let _voicePreviewBtn = null;
+
+async function loadCachedVoicesList() {
+  try {
+    const res = await fetch('/api/voices/cached');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.cached)) {
+      _cachedVoiceSlugs = new Set(data.cached);
+    }
+  } catch (_) {}
+}
+loadCachedVoicesList();
+
+function _voiceSlugClient(label) {
+  return String(label || '')
+    .split('—')[0]
+    .split('(')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function findMatchingVoicePreset(voicePrompt) {
+  const raw = String(voicePrompt || '').trim();
+  if (!raw) return '';
+  const all = [
+    ...MUSE_VOICES_MALE.map(v => `${v} (Nam)`),
+    ...MUSE_VOICES_FEMALE.map(v => `${v} (Nữ)`),
+  ];
+  const exact = all.find(v => v.toLowerCase() === raw.toLowerCase());
+  if (exact) return exact;
+  const rawBase = raw.split('—')[0].split('(')[0].trim().toLowerCase();
+  const byBase = all.find(v => v.split('—')[0].trim().toLowerCase() === rawBase);
+  return byBase || '';
+}
+
+function buildVoiceOptionsHtml(currentVoicePrompt) {
+  const matched = findMatchingVoicePreset(currentVoicePrompt);
+  const renderOpt = (label, genderTag) => {
+    const val = `${label} (${genderTag})`;
+    const slug = _voiceSlugClient(label);
+    const cachedMark = _cachedVoiceSlugs.has(slug) ? ' ✓' : '';
+    const sel = matched === val ? ' selected' : '';
+    return `<option value="${escapeHtml(val)}"${sel}>${escapeHtml(label)}${cachedMark}</option>`;
+  };
+  return `
+    <option value="">-- Chọn giọng đọc mẫu (Nam / Nữ) --</option>
+    <optgroup label="🎙️ Giọng Nam (${MUSE_VOICES_MALE.length})">
+      ${MUSE_VOICES_MALE.map(v => renderOpt(v, 'Nam')).join('')}
+    </optgroup>
+    <optgroup label="🎙️ Giọng Nữ (${MUSE_VOICES_FEMALE.length})">
+      ${MUSE_VOICES_FEMALE.map(v => renderOpt(v, 'Nữ')).join('')}
+    </optgroup>
+  `;
+}
+
+function selectCharacterVoicePreset(charId, val) {
+  const inp = document.getElementById(`char-voice-input-${charId}`);
+  if (val) {
+    if (inp) inp.value = val;
+    updateCharacterVoice(charId, val);
+  }
+}
+
+function selectLibraryVoicePreset(itemId, val) {
+  const inp = document.getElementById(`lib-voice-${itemId}`);
+  if (val && inp) {
+    inp.value = val;
+  }
+}
+
+function _resetVoicePreviewBtn(btn) {
+  if (!btn) return;
+  btn.disabled = false;
+  btn.innerHTML = `<i data-lucide="volume-2" class="w-3.5 h-3.5"></i><span>Nghe thử</span>`;
+  if (window.lucide) lucide.createIcons();
+}
+
+async function previewMuseVoice(voicePromptOrId, btnEl, isInputId = false) {
+  const raw = isInputId
+    ? (document.getElementById(voicePromptOrId)?.value || '').trim()
+    : String(voicePromptOrId || '').trim();
+  const cleanName = raw.split('—')[0].split('(')[0].trim();
+
+  if (!cleanName) {
+    showToast('Vui lòng chọn một giọng đọc trước khi nghe thử.', 'error');
+    return;
+  }
+
+  // Toggle stop if clicking the currently playing button
+  if (_voicePreviewAudio && _voicePreviewBtn === btnEl && !_voicePreviewAudio.paused) {
+    _voicePreviewAudio.pause();
+    _voicePreviewAudio = null;
+    _resetVoicePreviewBtn(btnEl);
+    _voicePreviewBtn = null;
+    return;
+  }
+
+  if (_voicePreviewAudio) {
+    _voicePreviewAudio.pause();
+    _voicePreviewAudio = null;
+    if (_voicePreviewBtn) _resetVoicePreviewBtn(_voicePreviewBtn);
+  }
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Đang tải...</span>`;
+    if (window.lucide) lucide.createIcons();
+  }
+
+  try {
+    const res = await fetch('/api/voices/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice_name: cleanName }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Không lấy được giọng nghe thử.');
+
+    if (data.slug) _cachedVoiceSlugs.add(data.slug);
+    const audio = new Audio(`${data.audio_url}?t=${Date.now()}`);
+    _voicePreviewAudio = audio;
+    _voicePreviewBtn = btnEl;
+
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = `<i data-lucide="square" class="w-3.5 h-3.5"></i><span>Dừng</span>`;
+      if (window.lucide) lucide.createIcons();
+    }
+
+    audio.onended = () => {
+      if (_voicePreviewAudio === audio) {
+        _voicePreviewAudio = null;
+        _resetVoicePreviewBtn(_voicePreviewBtn);
+        _voicePreviewBtn = null;
+      }
+    };
+    audio.onerror = () => {
+      if (_voicePreviewAudio === audio) {
+        _voicePreviewAudio = null;
+        _resetVoicePreviewBtn(_voicePreviewBtn);
+        _voicePreviewBtn = null;
+      }
+      showToast('Không phát được file âm thanh.', 'error');
+    };
+    await audio.play();
+    showToast(
+      data.cached
+        ? `🔊 Đang phát giọng ${cleanName} (đã lưu sẵn)`
+        : `🔊 Đã tạo & lưu giọng ${cleanName} từ MuseAI`,
+      'success'
+    );
+  } catch (err) {
+    _resetVoicePreviewBtn(btnEl);
+    showToast(err.message || 'Lỗi nghe thử giọng đọc.', 'error');
   }
 }
 
@@ -6540,9 +6818,18 @@ function renderCharacterLibrary() {
             <textarea id="lib-desc-${item.id}" rows="3" class="w-full bg-[#1e1e1e] border border-[#3c3c3c] focus:border-[#0078d4] rounded p-2 text-xs text-slate-200 focus:outline-none resize-y">${escapeHtml(item.description || '')}</textarea>
           </div>
 
-          <div>
-            <label class="block text-[10px] text-[#9cdcfe] mb-1">Giọng nói đặc trưng:</label>
-            <input type="text" id="lib-voice-${item.id}" value="${escapeHtml(item.voice_prompt || '')}" class="w-full bg-[#1e1e1e] border border-[#3c3c3c] focus:border-[#0078d4] rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
+          <div class="space-y-1.5">
+            <label class="block text-[10px] text-[#9cdcfe]">Giọng nói đặc trưng:</label>
+            <div class="flex items-center space-x-1.5">
+              <select id="lib-voice-select-${item.id}" onchange="selectLibraryVoicePreset('${item.id}', this.value)" class="flex-1 min-w-0 bg-[#1e1e1e] border border-[#3c3c3c] focus:border-[#0078d4] rounded px-2 py-1.5 text-xs text-slate-200 focus:outline-none cursor-pointer">
+                ${buildVoiceOptionsHtml(item.voice_prompt)}
+              </select>
+              <button type="button" onclick="previewMuseVoice('lib-voice-select-${item.id}', this, true)" class="px-2.5 py-1.5 rounded bg-[#2d2d2d] hover:bg-[#37373d] text-[#38bdf8] hover:text-white border border-[#3c3c3c] text-[11px] font-semibold flex items-center space-x-1 shrink-0 transition cursor-pointer" title="Nghe thử giọng đọc mẫu">
+                <i data-lucide="volume-2" class="w-3.5 h-3.5"></i>
+                <span>Nghe thử</span>
+              </button>
+            </div>
+            <input type="text" id="lib-voice-${item.id}" value="${escapeHtml(item.voice_prompt || '')}" placeholder="Hoặc nhập mô tả giọng tùy chỉnh..." class="w-full bg-[#1e1e1e] border border-[#3c3c3c] focus:border-[#0078d4] rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none">
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-2 pt-1">

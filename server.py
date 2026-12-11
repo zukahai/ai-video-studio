@@ -34,6 +34,7 @@ from muse_ai.media import extract_session_ids, extract_video_refs, VideoRef
 
 BASE_DIR = Path(__file__).resolve().parent
 STATE_DIR = BASE_DIR / ".muse-state"
+VOICE_PREVIEWS_DIR = STATE_DIR / "voice_previews"
 OUTPUTS_DIR = BASE_DIR / "outputs"
 UPLOADS_DIR = BASE_DIR / "uploads"
 STATIC_DIR = BASE_DIR / "static"
@@ -43,6 +44,7 @@ OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 STATE_DIR.mkdir(parents=True, exist_ok=True)
+VOICE_PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="23zô AI Studio", version="2.0.0")
 
@@ -3196,6 +3198,158 @@ async def generate_image(data: ImageGenerateModel):
             "action_label": "Tạo Ảnh",
             "summary": data.prompt.strip()[:180],
             "project_name": data.project_name or "",
+        },
+    )
+
+
+class VoicePreviewModel(BaseModel):
+    voice_name: str
+    gender: Optional[str] = None
+
+
+def _voice_slug(voice_name: str) -> str:
+    clean = voice_name.split("—")[0].split("(")[0].strip().lower()
+    return re.sub(r"[^a-z0-9]+", "_", clean).strip("_") or "voice"
+
+
+def _extract_audio_ref_from_events(events: list[Any]) -> Optional[VideoRef]:
+    def walk(node: Any) -> Optional[VideoRef]:
+        if isinstance(node, dict):
+            audio_obj = node.get("audio")
+            if isinstance(audio_obj, dict):
+                path = audio_obj.get("path")
+                variants = audio_obj.get("variants")
+                url = (variants.get("original") if isinstance(variants, dict) else None) or audio_obj.get("url")
+                mime = audio_obj.get("mime") or audio_obj.get("mime_type") or "audio/mpeg"
+                if path or url:
+                    return VideoRef(path=path, url=url, mime_type=mime)
+            mime = str(node.get("mime") or node.get("mime_type") or "").lower()
+            path = node.get("path")
+            variants = node.get("variants")
+            url = (variants.get("original") if isinstance(variants, dict) else None) or node.get("url")
+            if mime.startswith("audio/") and (path or url):
+                return VideoRef(path=path, url=url, mime_type=mime)
+            for v in node.values():
+                found = walk(v)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for item in node:
+                found = walk(item)
+                if found:
+                    return found
+        return None
+
+    for ev in reversed(events):
+        found = walk(ev)
+        if found:
+            return found
+    return None
+
+
+@app.get("/api/voices/cached")
+async def list_cached_voices():
+    cached = []
+    if VOICE_PREVIEWS_DIR.exists():
+        for f in VOICE_PREVIEWS_DIR.glob("*.mp3"):
+            if f.stat().st_size > 1000:
+                cached.append(f.stem)
+    return {"status": "success", "cached": sorted(cached)}
+
+
+@app.get("/api/voices/preview/{voice_slug}.mp3")
+async def get_cached_voice_preview(voice_slug: str):
+    safe_slug = re.sub(r"[^a-z0-9_]+", "", voice_slug.lower())
+    target = VOICE_PREVIEWS_DIR / f"{safe_slug}.mp3"
+    if not target.exists() or target.stat().st_size <= 0:
+        raise HTTPException(status_code=404, detail="Chưa có bản nghe thử đã lưu cho giọng này.")
+    return FileResponse(target, media_type="audio/mpeg")
+
+
+@app.post("/api/voices/preview")
+async def preview_voice(data: VoicePreviewModel):
+    raw_name = (data.voice_name or "").strip()
+    clean_name = raw_name.split("—")[0].split("(")[0].strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn giọng đọc hợp lệ.")
+
+    slug = _voice_slug(clean_name)
+    target_file = VOICE_PREVIEWS_DIR / f"{slug}.mp3"
+    audio_url = f"/api/voices/preview/{slug}.mp3"
+
+    if target_file.exists() and target_file.stat().st_size > 1000:
+        return {
+            "status": "success",
+            "cached": True,
+            "voice_name": clean_name,
+            "slug": slug,
+            "audio_url": audio_url,
+        }
+
+    preview_sentence = "Chào mừng bạn đến với trình tạo video của Phan Đức Hải, chúc bạn ngày mới tốt lành"
+    prompt = f'Tạo 1 câu tiếng việt giọng {clean_name}: "{preview_sentence}"'
+
+    async def _run_preview(client: MuseClient, _acc_id: str):
+        target_session_id = await ensure_feature_session(client, "chat")
+        baseline_ids: set[str] = set()
+        try:
+            before_hist = await client.history(session_id=target_session_id, limit=60)
+            for ev in (before_hist.get("result") or {}).get("chat_events") or []:
+                if isinstance(ev, dict):
+                    for k in ("message_id", "event_id", "id"):
+                        if ev.get(k):
+                            baseline_ids.add(str(ev[k]))
+        except Exception:
+            pass
+
+        events = await client.chat_stream(
+            prompt=prompt,
+            session_id=target_session_id,
+            stream_timeout=8.0,
+        )
+        sid = target_session_id
+        extracted_ids = extract_session_ids(events)
+        if extracted_ids:
+            sid = extracted_ids[-1]
+
+        audio_ref = _extract_audio_ref_from_events(events)
+        deadline = time.monotonic() + 28.0
+        while not audio_ref and time.monotonic() < deadline:
+            await asyncio.sleep(2.0)
+            try:
+                hist = await client.history(session_id=sid, limit=80)
+                ce = (hist.get("result") or {}).get("chat_events") or []
+                new_evs = [
+                    ev for ev in ce
+                    if isinstance(ev, dict)
+                    and not any(str(ev.get(k)) in baseline_ids for k in ("message_id", "event_id", "id") if ev.get(k))
+                ]
+                audio_ref = _extract_audio_ref_from_events(new_evs)
+            except Exception:
+                pass
+
+        if not audio_ref:
+            raise RuntimeError(f"Muse chưa trả về file âm thanh cho giọng {clean_name}.")
+
+        await client.download_video(audio_ref, target_file)
+        if not target_file.exists() or target_file.stat().st_size < 500:
+            raise RuntimeError("Không tải được file âm thanh nghe thử.")
+
+        return {
+            "status": "success",
+            "cached": False,
+            "voice_name": clean_name,
+            "slug": slug,
+            "audio_url": audio_url,
+        }
+
+    return await run_with_account_failover(
+        "chat",
+        _run_preview,
+        log_context={
+            "action_type": "chat",
+            "action_label": "Nghe thử giọng đọc",
+            "summary": f"Nghe thử giọng {clean_name}",
         },
     )
 
