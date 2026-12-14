@@ -5788,6 +5788,15 @@ async function startAutoMovieGeneration() {
   if (completedCount > 0) {
     playCompletionChime();
     sendTelegramNotification('movie_done', `🎬 [23zô AI Studio] Đã hoàn thành sản xuất phim "${movieState.title}": ${completedCount}/${total} phân cảnh thành công!`);
+    if (movieState.id) {
+      autoGenerateMoviePoster({
+        id: movieState.id,
+        title: movieState.title,
+        logline: movieState.logline || '',
+        stylePreset: movieState.stylePreset || 'Điện ảnh HD Hollywood',
+        characters: movieState.characters || [],
+      });
+    }
     const playNow = await customConfirm(
       `🎉 Chúc mừng! Đã hoàn thành ${completedCount}/${total} phân cảnh phim!\nBạn có muốn mở Rạp Chiếu Phim để xem liên tục toàn bộ bộ phim ngay không?`,
       'Hoàn thành bộ phim',
@@ -6340,6 +6349,48 @@ async function uploadMovieCoverFile(input) {
     await customAlert('Lỗi tải ảnh lên: ' + err.message, 'Lỗi tải ảnh', 'error');
   } finally {
     input.value = '';
+  }
+}
+
+async function autoGenerateMoviePoster(project) {
+  if (!project || !project.id || !canProceedWithAccount()) return;
+  try {
+    showToast(`🎨 Đang tự động tạo poster AI cho phim "${project.title || 'Phim'}"...`, 'info');
+    const titlePart = project.title ? `Poster phim điện ảnh "${project.title}"` : 'Poster phim điện ảnh 3D';
+    const loglinePart = project.logline ? `. Nội dung: ${project.logline}` : '';
+    const prompt = `${titlePart}${loglinePart}. Khung hình ngang tỉ lệ 16:9 (landscape 16:9), bố cục ấn tượng, ánh sáng điện ảnh, không chữ.`;
+
+    const charImagePaths = [];
+    for (const ch of (project.characters || [])) {
+      const firstImg = (ch.images || []).find(im => im && (im.local_path || im.url));
+      if (firstImg) {
+        charImagePaths.push(firstImg.local_path || firstImg.url);
+      }
+      if (charImagePaths.length >= 6) break;
+    }
+
+    const res = await fetch('/api/image/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt,
+        aspect_ratio: '16:9',
+        style_preset: project.stylePreset || 'Điện ảnh HD Hollywood',
+        image_paths: charImagePaths,
+        output_category: 'movies',
+        project_id: project.id,
+        project_name: project.title || null,
+        subfolder: 'posters',
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Không thể tạo poster AI.');
+    const imgUrl = (data.images && data.images[0]) || null;
+    if (!imgUrl) throw new Error('AI không trả về ảnh poster.');
+    await applyMovieCoverUrl(project.id, imgUrl);
+  } catch (err) {
+    console.warn('autoGenerateMoviePoster failed:', err);
+    showToast(`Không tự tạo được poster AI: ${err.message}`, 'error');
   }
 }
 
