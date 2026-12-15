@@ -2709,6 +2709,79 @@ async def check_single_account_one_capability(acc_id: str, req: AccountCapabilit
     return {"status": "success", "account_id": aid, "capability": cap_name, "result": res, "capabilities": acc_caps}
 
 
+async def _reset_single_account_muse_vm(acc_id: str) -> dict[str, Any]:
+    from urllib.parse import urlparse
+
+    acc_dir = get_account_state_dir(acc_id)
+    if not (acc_dir / "cookies.json").exists():
+        return {"account_id": acc_id, "ok": False, "detail": "Chưa có phiên đăng nhập (cookies.json)."}
+
+    auth = MuseAuth(state_dir=acc_dir)
+    try:
+        await auth.load_cookies()
+        bootstrap = await auth.bootstrap_page()
+        fqdn = (urlparse(bootstrap.gateway_url or "").hostname or "").strip()
+        if not fqdn:
+            return {"account_id": acc_id, "ok": False, "detail": "Không tìm thấy VM/gatewayUrl của tài khoản."}
+
+        resp = await auth.browser.post(
+            "https://muse.ai/api/hatch/reset-vm",
+            json={"fqdn": fqdn},
+            headers={
+                "Accept": "*/*",
+                "Content-Type": "application/json",
+                "Origin": "https://muse.ai",
+                "Referer": "https://muse.ai/",
+                "Sec-Fetch-Site": "same-origin",
+                "Sec-Fetch-Mode": "cors",
+                "Sec-Fetch-Dest": "empty",
+            },
+        )
+        if resp.status_code >= 400:
+            return {
+                "account_id": acc_id,
+                "ok": False,
+                "detail": f"HTTP {resp.status_code}: {resp.text[:250]}",
+            }
+    except Exception as exc:
+        return {"account_id": acc_id, "ok": False, "detail": str(exc)[:250]}
+    finally:
+        await auth.close()
+
+    await _evict_client(acc_id)
+    for k in [key for key in list(_feature_session_cache.keys()) if key.startswith(f"{acc_id}:")]:
+        _feature_session_cache.pop(k, None)
+    return {"account_id": acc_id, "ok": True, "detail": "Đã reset dữ liệu Muse thành công."}
+
+
+@app.post("/api/accounts/reset-all-data")
+async def reset_all_accounts_muse_data():
+    saved = list_saved_account_ids()
+    if not saved:
+        return {"status": "success", "total": 0, "succeeded": 0, "failed": 0, "results": []}
+    results = await asyncio.gather(*[_reset_single_account_muse_vm(aid) for aid in saved])
+    succeeded = sum(1 for r in results if r.get("ok"))
+    failed = len(results) - succeeded
+    return {
+        "status": "success",
+        "total": len(results),
+        "succeeded": succeeded,
+        "failed": failed,
+        "results": results,
+    }
+
+
+@app.post("/api/accounts/{acc_id}/reset-data")
+async def reset_single_account_muse_data(acc_id: str):
+    aid = _safe_account_id(acc_id)
+    if aid not in list_saved_account_ids():
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy tài khoản '{aid}'.")
+    res = await _reset_single_account_muse_vm(aid)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("detail") or "Không thể reset dữ liệu Muse.")
+    return {"status": "success", **res}
+
+
 @app.post("/api/accounts/{acc_id}/toggle")
 async def toggle_account_enabled(acc_id: str, body: AccountToggleModel):
     aid = _safe_account_id(acc_id)

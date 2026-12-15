@@ -8784,6 +8784,9 @@ function renderAccountsList() {
           ${!isActive
             ? `<button type="button" onclick="switchMuseAccount('${escapeHtml(acc.id)}')" class="flex-1 py-1.5 px-2.5 rounded-lg bg-[#2d2d2d] hover:bg-[#0078d4] text-[11px] font-semibold text-slate-200 hover:text-white transition cursor-pointer">Đặt làm chính</button>`
             : `<span class="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-500/10 text-[11px] font-semibold text-emerald-400 text-center">✓ Tài khoản chính</span>`}
+          <button type="button" onclick="resetSingleAccountMuseData('${escapeHtml(acc.id)}', '${escapeHtml(acc.email)}', this)" class="p-1.5 rounded-lg bg-[#2d2d2d] hover:bg-amber-600/30 text-slate-400 hover:text-amber-300 transition cursor-pointer" title="Reset dữ liệu Muse (lịch sử chat, file, task) của tài khoản này">
+            <i data-lucide="eraser" class="w-3.5 h-3.5"></i>
+          </button>
           <button type="button" onclick="deleteMuseAccount('${escapeHtml(acc.id)}', '${escapeHtml(acc.email)}')" class="p-1.5 rounded-lg bg-[#2d2d2d] hover:bg-rose-600/30 text-slate-400 hover:text-rose-400 transition cursor-pointer" title="Xóa tài khoản này">
             <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
           </button>
@@ -8939,6 +8942,87 @@ async function switchMuseAccount(accId) {
     await loadAccountsManager(true);
   } catch (err) {
     showToast(err.message, 'error');
+  }
+}
+
+async function resetSingleAccountMuseData(accId, email, btnEl) {
+  const label = email || accId;
+  const ok = await customConfirm(
+    `Bạn có chắc muốn RESET toàn bộ dữ liệu Muse (lịch sử chat, file, task đang chạy trên cloud) của tài khoản "${label}" không?\nHành động này không thể hoàn tác!`,
+    'Reset dữ liệu Muse',
+    'Reset ngay',
+    'Huỷ',
+    true
+  );
+  if (!ok) return;
+
+  const origHtml = btnEl ? btnEl.innerHTML : '';
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i>`;
+    if (window.lucide) lucide.createIcons();
+  }
+  try {
+    const res = await fetch(`/api/accounts/${encodeURIComponent(accId)}/reset-data`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Reset dữ liệu thất bại.');
+    showToast(`✅ Đã reset dữ liệu Muse cho ${label}!`, 'success');
+  } catch (err) {
+    await customAlert(`Lỗi reset dữ liệu "${label}": ${err.message}`, 'Lỗi Reset', 'error');
+  } finally {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.innerHTML = origHtml;
+      if (window.lucide) lucide.createIcons();
+    }
+  }
+}
+
+async function resetAllAccountsMuseData() {
+  const count = (_accountsState.accounts || []).length;
+  if (!count) {
+    showToast('Chưa có tài khoản nào để reset.', 'info');
+    return;
+  }
+  const ok = await customConfirm(
+    `Bạn có chắc muốn RESET toàn bộ dữ liệu Muse (lịch sử chat, file, task trên cloud) cho TẤT CẢ ${count} tài khoản đã lưu không?\nHành động này không thể hoàn tác!`,
+    'Reset dữ liệu tất cả tài khoản',
+    'Reset tất cả',
+    'Huỷ',
+    true
+  );
+  if (!ok) return;
+
+  const btn = document.getElementById('btn-reset-all-accounts-data');
+  const origHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i><span>Đang reset (${count} TK)...</span>`;
+    if (window.lucide) lucide.createIcons();
+  }
+  try {
+    const res = await fetch('/api/accounts/reset-all-data', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Reset tất cả thất bại.');
+    const failedList = (data.results || []).filter(r => !r.ok);
+    if (failedList.length === 0) {
+      showToast(`✅ Đã reset dữ liệu Muse thành công cho ${data.succeeded}/${data.total} tài khoản!`, 'success');
+    } else {
+      const errSummary = failedList.map(f => `• ${f.account_id}: ${f.detail}`).slice(0, 5).join('\n');
+      await customAlert(
+        `Đã reset ${data.succeeded}/${data.total} tài khoản.\nLỗi (${failedList.length}):\n${errSummary}`,
+        'Kết quả Reset tất cả',
+        'warning'
+      );
+    }
+  } catch (err) {
+    await customAlert('Lỗi reset tất cả tài khoản: ' + err.message, 'Lỗi Reset', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+      if (window.lucide) lucide.createIcons();
+    }
   }
 }
 
