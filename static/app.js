@@ -5644,10 +5644,17 @@ async function startAutoMovieGeneration() {
   syncMovieStartSceneSelect();
 
   let totalSeconds = 0;
+  const formatMovieTimer = (secs) => {
+    const h = String(Math.floor(secs / 3600)).padStart(2, '0');
+    const m = String(Math.floor((secs % 3600) / 60)).padStart(2, '0');
+    const s = String(secs % 60).padStart(2, '0');
+    return `⏱ ${h}:${m}:${s}`;
+  };
+  if (timerEl) timerEl.innerText = formatMovieTimer(0);
   if (movieTimerInterval) clearInterval(movieTimerInterval);
   movieTimerInterval = setInterval(() => {
     totalSeconds++;
-    if (timerEl) timerEl.innerText = `⏱ ${totalSeconds}s`;
+    if (timerEl) timerEl.innerText = formatMovieTimer(totalSeconds);
   }, 1000);
 
   for (let i = startIdx; i < total; i++) {
