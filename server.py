@@ -2552,6 +2552,21 @@ async def list_accounts(live: bool = False):
     }
 
 
+@app.get("/api/accounts/{acc_id}/live")
+async def get_single_account_live(acc_id: str):
+    aid = _safe_account_id(acc_id)
+    if aid not in list_saved_account_ids():
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy tài khoản '{aid}'.")
+    cfg = load_accounts_config()
+    active_id = cfg.get("active_account", "")
+    disabled_set = set(cfg.get("disabled_accounts") or [])
+    caps_map = cfg.get("capabilities") or {}
+    info = await _inspect_single_account(aid, active_id, live=True)
+    info["enabled"] = aid not in disabled_set
+    info["capabilities"] = caps_map.get(aid) or None
+    return {"status": "success", "account": info}
+
+
 class AccountSettingsModel(BaseModel):
     prefer_weekly_tokens: bool = True
 

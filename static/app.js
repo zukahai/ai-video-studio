@@ -8457,7 +8457,18 @@ function renderAccountsLoadingSkeleton() {
     ${skeletonCard}${skeletonCard}${skeletonCard}`;
 }
 
+let _accountsLoadSeq = 0;
+
+function _formatVnTokensTotalClient(total) {
+  const n = Number(total) || 0;
+  if (n <= 0) return '—';
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2).replace('.', ',')} tỷ`;
+  if (n >= 1e6) return `${Math.round(n / 1e6)} triệu`;
+  return n.toLocaleString('vi-VN');
+}
+
 async function loadAccountsManager(live = false) {
+  const seq = ++_accountsLoadSeq;
   const totalBadge = document.getElementById('accounts-total-badge');
   if (!_accountsState.loaded) {
     renderAccountsLoadingSkeleton();
@@ -8466,8 +8477,10 @@ async function loadAccountsManager(live = false) {
     totalBadge.innerText = 'Đang làm mới token...';
   }
   try {
-    const res = await fetch(`/api/accounts?live=${live ? 'true' : 'false'}`);
+    // Step 1: Load saved accounts immediately from cache/disk so cards appear right away
+    const res = await fetch('/api/accounts?live=false');
     const data = await res.json();
+    if (seq !== _accountsLoadSeq) return;
     if (!res.ok) throw new Error(data.detail || 'Không tải được danh sách tài khoản.');
     _accountsState.loaded = true;
     _accountsState.active = data.active_account || '';
@@ -8503,6 +8516,43 @@ async function loadAccountsManager(live = false) {
 
     renderAccountsList();
     renderAccountPriorities();
+
+    // Step 2: If live=true, refresh each account independently and update UI immediately as each finishes
+    if (live && _accountsState.accounts.length > 0) {
+      const totalAccs = _accountsState.accounts.length;
+      let finishedCount = 0;
+      if (totalBadge) {
+        totalBadge.innerText = `Đang làm mới (0/${totalAccs} TK)...`;
+      }
+
+      await Promise.all(_accountsState.accounts.map(async (acc) => {
+        try {
+          const rLive = await fetch(`/api/accounts/${encodeURIComponent(acc.id)}/live`);
+          if (seq !== _accountsLoadSeq) return;
+          if (rLive.ok) {
+            const dLive = await rLive.json();
+            if (dLive && dLive.account) {
+              const idx = _accountsState.accounts.findIndex(x => x.id === acc.id);
+              if (idx >= 0) {
+                _accountsState.accounts[idx] = dLive.account;
+              }
+            }
+          }
+        } catch (_) {}
+
+        if (seq !== _accountsLoadSeq) return;
+        finishedCount++;
+        const totalTokens = _accountsState.accounts.reduce((sum, a) => sum + (Number(a.remaining_tokens) || 0), 0);
+        const totalLabel = _formatVnTokensTotalClient(totalTokens);
+        if (allTokensEl) allTokensEl.innerText = totalLabel;
+        if (totalBadge) {
+          totalBadge.innerText = finishedCount < totalAccs
+            ? `Đang làm mới (${finishedCount}/${totalAccs} TK) • Tổng: ${totalLabel}`
+            : `${totalAccs} tài khoản • Tổng: ${totalLabel}`;
+        }
+        renderAccountsList();
+      }));
+    }
   } catch (err) {
     console.warn('loadAccountsManager failed:', err);
     _accountsState.loaded = true;
