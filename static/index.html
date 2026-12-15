@@ -2199,8 +2199,12 @@
         <span>Đồng bộ thêm Mô tả ngoại hình &amp; Giọng nói (nếu đang trống)</span>
       </label>
 
-      <div class="flex items-center justify-end space-x-2 pt-2 border-t border-[#333333]">
+      <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#333333]">
         <button type="button" onclick="closeCharLibraryPickerModal()" class="px-3.5 py-2 rounded-md bg-[#2d2d2d] hover:bg-[#37373d] text-slate-300 hover:text-white border border-[#3c3c3c] text-xs font-medium cursor-pointer">Huỷ</button>
+        <button type="button" onclick="generate3AiImagesFromSelectedLibraryChar()" id="btn-gen3-from-char-picker" class="px-3.5 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center space-x-1.5 cursor-pointer" title="Dùng ảnh của nhân vật mẫu để AI vẽ 3 ảnh mới rồi gắn cho nhân vật">
+          <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+          <span>Tạo 3 ảnh AI từ mẫu</span>
+        </button>
         <button type="button" onclick="applySelectedLibraryCharacterImages()" id="btn-apply-char-picker" class="px-4 py-2 rounded-md bg-[#0078d4] hover:bg-[#1f8ad2] text-white text-xs font-semibold flex items-center space-x-1.5 cursor-pointer">
           <i data-lucide="plus" class="w-3.5 h-3.5"></i>
           <span>Thêm ảnh vào nhân vật</span>
@@ -2655,7 +2659,7 @@
     </div>
   </div>
 
-<script src="/static/app.js?v=20261214_1"></script>
+<script src="/static/app.js?v=20261215_1"></script>
   <script>
     lucide.createIcons();
   </script>

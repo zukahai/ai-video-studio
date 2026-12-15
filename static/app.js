@@ -7715,6 +7715,91 @@ async function applySelectedLibraryCharacterImages() {
   showToast(`Đã thêm ${added} ảnh từ "${libItem.display_name || libItem.name}" vào "${movieChar.name}"!`, 'success');
 }
 
+async function generate3AiImagesFromSelectedLibraryChar() {
+  const targetId = characterLibraryState.pickerTargetCharId;
+  const libId = characterLibraryState.selectedPickerLibId || '';
+  const syncMeta = document.getElementById('char-picker-sync-meta')?.checked;
+
+  const movieChar = movieState.characters.find(c => c.id === targetId);
+  const libItem = characterLibraryState.items.find(x => x.id === libId);
+  if (!movieChar || !libItem) {
+    await customAlert('Vui lòng chọn một nhân vật từ danh sách.', 'Chưa chọn nhân vật', 'warning');
+    return;
+  }
+
+  const libImages = Array.isArray(libItem.images) ? libItem.images : [];
+  if (libImages.length === 0) {
+    await customAlert('Nhân vật mẫu này chưa có ảnh nào trong kho.', 'Không có ảnh', 'warning');
+    return;
+  }
+
+  if (!canProceedWithAccount()) {
+    openAuthModal();
+    return;
+  }
+
+  const refPaths = libImages
+    .slice(0, 3)
+    .map(im => im.local_path || im.url)
+    .filter(Boolean);
+
+  if (syncMeta) {
+    if (!movieChar.description && libItem.description) movieChar.description = libItem.description;
+    if (!movieChar.voice_prompt && libItem.voice_prompt) movieChar.voice_prompt = libItem.voice_prompt;
+    if (!movieChar.voice_name && libItem.voice_name) movieChar.voice_name = libItem.voice_name;
+  }
+
+  closeCharLibraryPickerModal();
+
+  movieChar._isGenerating = true;
+  if (!Array.isArray(movieChar.images)) movieChar.images = [];
+  const generatedImages = [];
+  const angles = [
+    { index: 1, name: 'Ảnh 1: Cận Cảnh Mặt' },
+    { index: 2, name: 'Ảnh 2: Bán Thân 3/4' },
+    { index: 3, name: 'Ảnh 3: Toàn Thân Đứng' },
+  ];
+
+  try {
+    showToast(`✨ Đang tạo 3 ảnh AI cho "${movieChar.name}" dựa trên mẫu "${libItem.display_name || libItem.name}"...`, 'info');
+    for (const ang of angles) {
+      movieChar._genStatusText = `Từ mẫu • ${ang.name}...`;
+      renderMovieCharacters();
+
+      const res = await fetch('/api/movie/generate_character_portrait', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          character_id: movieChar.id,
+          character_name: movieChar.name,
+          character_description: movieChar.description || libItem.description || '',
+          style_preset: movieState.stylePreset,
+          angle_index: ang.index,
+          reference_image_paths: refPaths,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `Không thể tạo ${ang.name}`);
+      if (data.image) {
+        generatedImages.push(data.image);
+        movieChar.images = [...generatedImages];
+        saveMovieStateCache();
+        renderMovieCharacters();
+        renderMovieScenes();
+      }
+    }
+    showToast(`✅ Đã tạo và dùng ${generatedImages.length} ảnh AI mới từ nhân vật mẫu cho "${movieChar.name}"!`, 'success');
+  } catch (err) {
+    await customAlert(`Lỗi tạo 3 ảnh AI từ nhân vật mẫu: ${err.message}`, 'Lỗi tạo ảnh', 'error');
+  } finally {
+    delete movieChar._isGenerating;
+    delete movieChar._genStatusText;
+    renderMovieCharacters();
+    renderMovieScenes();
+    syncMovieCharactersToLibrary([movieChar]);
+  }
+}
+
 // ==================== 10 STUDIO THEMES + BROWSER USA VPN CHECK ====================
 const STUDIO_THEMES = [
   {

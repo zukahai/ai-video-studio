@@ -145,6 +145,7 @@ class CharacterPortraitRequest(BaseModel):
     character_description: str
     style_preset: Optional[str] = "Điện ảnh HD Hollywood"
     angle_index: int = 1  # 1: Cận cảnh mặt, 2: Bán thân 3/4, 3: Toàn thân đứng
+    reference_image_paths: list[str] = []
 
 
 ACCOUNTS_DIR = STATE_DIR / "accounts"
@@ -4217,8 +4218,20 @@ async def generate_character_portrait_endpoint(data: CharacterPortraitRequest):
         }
         angle_name, angle_desc = angle_info.get(data.angle_index, ("Chân dung", "Chân dung nhân vật sắc nét"))
 
+        resolved_refs = []
+        for p in (data.reference_image_paths or [])[:3]:
+            r = resolve_media_path(p)
+            if r and r not in resolved_refs:
+                resolved_refs.append(r)
+
+        ref_clause = (
+            "Giữ nguyên 100% khuôn mặt, đường nét và nhận diện nhân vật từ ảnh mẫu đính kèm, điều chỉnh góc chụp và bối cảnh theo mô tả. "
+            if resolved_refs
+            else ""
+        )
         prompt_text = (
             f"Chân dung nghệ thuật chuẩn {angle_name} của nhân vật {data.character_name}. "
+            f"{ref_clause}"
             f"Mô tả ngoại hình & trang phục: {data.character_description}. {angle_desc} "
             f"Phong cách {data.style_preset}, chất lượng điện ảnh 8K Ultra HD, ánh sáng nghệ thuật có chiều sâu, cực kỳ sắc nét, photorealistic."
         )
@@ -4234,7 +4247,7 @@ async def generate_character_portrait_endpoint(data: CharacterPortraitRequest):
 
         events = await client.chat_stream(
             prompt=prompt_full,
-            images=[],
+            images=resolved_refs,
             session_id=target_session_id,
             stream_timeout=35.0,
         )
