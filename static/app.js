@@ -3443,7 +3443,7 @@ function renderMovieProjectsRibbon() {
 
     const thumbHtml = p.thumbnail_url
       ? (p.thumbnail_url.endsWith('.mp4')
-          ? `<video src="${p.thumbnail_url}" class="w-full h-full object-cover" muted loop playsinline></video>`
+          ? `<video src="${p.thumbnail_url}" preload="none" class="w-full h-full object-cover" muted loop playsinline></video>`
           : `<img src="${p.thumbnail_url}" alt="${escapeHtml(p.title || '')}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">`
         )
       : `<div class="w-full h-full bg-[#1e1e1e] flex items-center justify-center text-[#38bdf8]/70 group-hover:text-[#38bdf8] transition">
@@ -5127,7 +5127,7 @@ function renderMovieScenes() {
     if (scene.video_url) {
       mediaSection = `
         <div class="relative rounded-xl overflow-hidden bg-black border border-white/10 aspect-video flex items-center justify-center">
-          <video src="${scene.video_url}" controls playsinline class="w-full h-full object-contain"></video>
+          <video src="${scene.video_url}" controls playsinline preload="none" class="w-full h-full object-contain"></video>
         </div>
       `;
     } else if (isGenerating) {
@@ -5952,11 +5952,9 @@ function preloadTheaterSceneBlob(videoUrl) {
 }
 
 function preloadUpcomingTheaterScenes(readyScenes, currentIndex) {
-  for (let offset = 1; offset <= 2; offset++) {
-    const sc = readyScenes[currentIndex + offset];
-    if (sc && sc.video_url) {
-      preloadTheaterSceneBlob(sc.video_url);
-    }
+  const nextSc = readyScenes[currentIndex + 1];
+  if (nextSc && nextSc.video_url) {
+    preloadTheaterSceneBlob(nextSc.video_url);
   }
 }
 
@@ -5969,6 +5967,13 @@ async function openCinemaTheater() {
 
   const modal = document.getElementById('movie-theater-modal');
   if (!modal) return;
+
+  // Pause any background scene videos so they don't compete for connections/audio
+  document.querySelectorAll('#view-movie video').forEach(v => {
+    if (!v.closest('#movie-theater-modal')) {
+      try { v.pause(); } catch (_) {}
+    }
+  });
 
   const { playerA, playerB } = getTheaterPlayers();
   [playerA, playerB].forEach(p => {
@@ -6074,23 +6079,9 @@ async function theaterPlayScene(readyIndex, fromUserInteraction = false) {
 
   if (!player) return;
 
-  // Start preloading next 2 scenes immediately in background
-  preloadUpcomingTheaterScenes(readyScenes, readyIndex);
-
-  // Use cached Blob URL if ready, otherwise stream directly while caching in background
+  // Use cached Blob URL if already preloaded; otherwise stream directly so current scene gets 100% bandwidth
   const cachedEntry = _theaterBlobCache.get(currentScene.video_url);
-  let playSrc = (cachedEntry && cachedEntry.blobUrl) ? cachedEntry.blobUrl : null;
-  if (!playSrc) {
-    // Wait briefly (up to 150ms) if blob fetch is almost done, else stream directly
-    const blobPromise = preloadTheaterSceneBlob(currentScene.video_url);
-    playSrc = await Promise.race([
-      blobPromise,
-      new Promise(resolve => setTimeout(() => resolve(null), 150)),
-    ]);
-    if (seq !== _theaterPlaySeq) return;
-  }
-
-  const finalSrc = playSrc || currentScene.video_url;
+  const finalSrc = (cachedEntry && cachedEntry.blobUrl) ? cachedEntry.blobUrl : currentScene.video_url;
 
   player.onended = null;
   player.oncanplay = null;
@@ -6105,6 +6096,13 @@ async function theaterPlayScene(readyIndex, fromUserInteraction = false) {
   player.src = finalSrc;
   player.dataset.loadedUrl = currentScene.video_url;
   player.load();
+
+  let preloadedNext = false;
+  const triggerNextPreload = () => {
+    if (preloadedNext || seq !== _theaterPlaySeq) return;
+    preloadedNext = true;
+    preloadUpcomingTheaterScenes(readyScenes, readyIndex);
+  };
 
   player.onended = () => {
     theaterNextScene();
@@ -6146,10 +6144,12 @@ async function theaterPlayScene(readyIndex, fromUserInteraction = false) {
 
   if (player.readyState >= 2) {
     tryAutoPlay();
+    triggerNextPreload();
   } else {
     player.oncanplay = () => {
       player.oncanplay = null;
       tryAutoPlay();
+      triggerNextPreload();
     };
   }
 
