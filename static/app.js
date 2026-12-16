@@ -3670,6 +3670,9 @@ async function createNewMovieProject(fromHub = false) {
   const scenesTarget = document.getElementById('movie-scenes-target');
   if (scenesTarget) scenesTarget.value = 'auto';
 
+  localStorage.setItem('h_ai_current_movie_id', newId);
+  localStorage.removeItem('h_ai_movie_studio_cache');
+
   await showMovieEditor(null);
   closeMovieLibraryModal();
 
@@ -3979,6 +3982,7 @@ async function clearMovieProject() {
   if (scriptInput) scriptInput.value = '';
   const scenesTarget = document.getElementById('movie-scenes-target');
   if (scenesTarget) scenesTarget.value = 'auto';
+
   saveMovieStateCache();
   renderMovieCharacters();
   renderMovieScenes();
@@ -5909,7 +5913,53 @@ async function generateSingleMovieScene(idx) {
 }
 
 // ==================== CINEMA THEATER CONTINUOUS PLAYBACK ====================
-// User requirement: "có 1 nút bấm để phát phim, sẽ phát từng phân cảnh, tự chiếu qua phân cảnh khác khi hết phân cảnh trước đó"
+// Single <video> element (preserves user-gesture audio unlock across scenes) + Blob URL preloader for instant transitions
+const _theaterBlobCache = new Map(); // video_url -> { blobUrl, promise }
+let _theaterPlaySeq = 0;
+
+function clearTheaterBlobCache() {
+  for (const entry of _theaterBlobCache.values()) {
+    if (entry && entry.blobUrl) {
+      try { URL.revokeObjectURL(entry.blobUrl); } catch (_) {}
+    }
+  }
+  _theaterBlobCache.clear();
+}
+
+function preloadTheaterSceneBlob(videoUrl) {
+  if (!videoUrl) return Promise.resolve(null);
+  const existing = _theaterBlobCache.get(videoUrl);
+  if (existing) {
+    if (existing.blobUrl) return Promise.resolve(existing.blobUrl);
+    if (existing.promise) return existing.promise;
+  }
+  const promise = fetch(videoUrl)
+    .then(res => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.blob();
+    })
+    .then(blob => {
+      const blobUrl = URL.createObjectURL(blob);
+      _theaterBlobCache.set(videoUrl, { blobUrl, promise: null });
+      return blobUrl;
+    })
+    .catch(() => {
+      _theaterBlobCache.delete(videoUrl);
+      return null;
+    });
+  _theaterBlobCache.set(videoUrl, { blobUrl: null, promise });
+  return promise;
+}
+
+function preloadUpcomingTheaterScenes(readyScenes, currentIndex) {
+  for (let offset = 1; offset <= 2; offset++) {
+    const sc = readyScenes[currentIndex + offset];
+    if (sc && sc.video_url) {
+      preloadTheaterSceneBlob(sc.video_url);
+    }
+  }
+}
+
 async function openCinemaTheater() {
   const readyScenes = movieState.scenes.filter(s => s.video_url);
   if (readyScenes.length === 0) {
@@ -5920,31 +5970,18 @@ async function openCinemaTheater() {
   const modal = document.getElementById('movie-theater-modal');
   if (!modal) return;
 
-  modal.classList.remove('hidden');
-  document.getElementById('theater-movie-title').innerText = movieState.title || '23zô AI Cinema Masterpiece';
-
-  theaterPlayScene(0);
-}
-
-function getTheaterPlayers() {
-  const playerA = document.getElementById('theater-video-player');
-  const playerB = document.getElementById('theater-video-buffer');
-  const useB = movieState.theaterActiveSlot === 'B' && playerB;
-  return {
-    active: useB ? playerB : playerA,
-    standby: useB ? playerA : playerB,
-    playerA,
-    playerB,
-  };
-}
-
-function closeCinemaTheater() {
-  const modal = document.getElementById('movie-theater-modal');
   const { playerA, playerB } = getTheaterPlayers();
   [playerA, playerB].forEach(p => {
     if (!p) return;
     p.onended = null;
+    p.oncanplay = null;
+    p.onloadeddata = null;
+    p.onerror = null;
+    p.onplay = null;
+    p.onpause = null;
     p.pause();
+    p.muted = false;
+    p.volume = 1;
     p.removeAttribute('src');
     delete p.dataset.loadedUrl;
     p.load();
@@ -5952,34 +5989,57 @@ function closeCinemaTheater() {
   movieState.theaterActiveSlot = 'A';
   if (playerA) playerA.classList.remove('hidden');
   if (playerB) playerB.classList.add('hidden');
+
+  modal.classList.remove('hidden');
+  document.getElementById('theater-movie-title').innerText = movieState.title || '23zô AI Cinema Masterpiece';
+
+  theaterPlayScene(0, true);
+}
+
+function getTheaterPlayers() {
+  const playerA = document.getElementById('theater-video-player');
+  const playerB = document.getElementById('theater-video-buffer');
+  return {
+    active: playerA,
+    standby: playerB,
+    playerA,
+    playerB,
+  };
+}
+
+function closeCinemaTheater() {
+  _theaterPlaySeq++;
+  const modal = document.getElementById('movie-theater-modal');
+  const { playerA, playerB } = getTheaterPlayers();
+  [playerA, playerB].forEach(p => {
+    if (!p) return;
+    p.onended = null;
+    p.oncanplay = null;
+    p.onloadeddata = null;
+    p.onerror = null;
+    p.onplay = null;
+    p.onpause = null;
+    p.pause();
+    p.removeAttribute('src');
+    delete p.dataset.loadedUrl;
+    p.load();
+  });
+  clearTheaterBlobCache();
+  movieState.theaterActiveSlot = 'A';
+  if (playerA) playerA.classList.remove('hidden');
+  if (playerB) playerB.classList.add('hidden');
   if (modal) modal.classList.add('hidden');
 }
 
-function preloadNextTheaterScene(readyScenes, nextIndex) {
-  const { standby } = getTheaterPlayers();
-  const nextScene = readyScenes[nextIndex];
-  if (!standby || !nextScene || !nextScene.video_url) return;
-  if (standby.dataset.loadedUrl !== nextScene.video_url) {
-    standby.onended = null;
-    standby.pause();
-    standby.src = nextScene.video_url;
-    standby.dataset.loadedUrl = nextScene.video_url;
-    standby.load();
-  }
-  const afterNext = readyScenes[nextIndex + 1];
-  if (afterNext && afterNext.video_url) {
-    fetch(afterNext.video_url, { cache: 'force-cache' }).catch(() => {});
-  }
-}
-
-function theaterPlayScene(readyIndex) {
+async function theaterPlayScene(readyIndex, fromUserInteraction = false) {
   const readyScenes = movieState.scenes.filter(s => s.video_url);
   if (!readyScenes[readyIndex]) return;
 
+  const seq = ++_theaterPlaySeq;
   movieState.theaterCurrentIndex = readyIndex;
   const currentScene = readyScenes[readyIndex];
 
-  let { active, standby } = getTheaterPlayers();
+  const { active: player } = getTheaterPlayers();
   const indicator = document.getElementById('theater-scene-indicator');
   const dialogueEl = document.getElementById('theater-subtitle-dialogue');
   const situationEl = document.getElementById('theater-subtitle-situation');
@@ -5994,45 +6054,106 @@ function theaterPlayScene(readyIndex) {
     situationEl.innerText = currentScene.situation || '';
   }
 
-  let nextActive = active;
-  if (standby && standby.dataset.loadedUrl === currentScene.video_url) {
-    // Instant double-buffer swap (preloaded & decoded)
-    if (standby.currentTime > 0.05) standby.currentTime = 0;
-    standby.classList.remove('hidden');
-    standby.play().catch(() => {});
-    if (active) {
-      active.onended = null;
-      active.pause();
-      active.classList.add('hidden');
+  const syncPlayButtonUi = (isPlaying) => {
+    const playIcon = document.getElementById('theater-play-icon');
+    const playText = document.getElementById('theater-play-text');
+    if (playText) playText.innerText = isPlaying ? 'Tạm dừng' : 'Phát';
+    if (playIcon) {
+      const nextIcon = isPlaying ? 'pause' : 'play';
+      if (playIcon.getAttribute('data-lucide') !== nextIcon) {
+        playIcon.setAttribute('data-lucide', nextIcon);
+        const btn = document.getElementById('theater-play-toggle-btn');
+        if (typeof lucide !== 'undefined' && btn) {
+          lucide.createIcons({ root: btn });
+        }
+      }
     }
-    movieState.theaterActiveSlot = (movieState.theaterActiveSlot === 'B') ? 'A' : 'B';
-    nextActive = standby;
-  } else if (active) {
-    active.onended = null;
-    active.classList.remove('hidden');
-    if (standby) standby.classList.add('hidden');
-    active.src = currentScene.video_url;
-    active.dataset.loadedUrl = currentScene.video_url;
-    active.load();
-    active.play().catch(() => {});
-    nextActive = active;
+  };
+
+  renderTheaterPlaylistStrip();
+
+  if (!player) return;
+
+  // Start preloading next 2 scenes immediately in background
+  preloadUpcomingTheaterScenes(readyScenes, readyIndex);
+
+  // Use cached Blob URL if ready, otherwise stream directly while caching in background
+  const cachedEntry = _theaterBlobCache.get(currentScene.video_url);
+  let playSrc = (cachedEntry && cachedEntry.blobUrl) ? cachedEntry.blobUrl : null;
+  if (!playSrc) {
+    // Wait briefly (up to 150ms) if blob fetch is almost done, else stream directly
+    const blobPromise = preloadTheaterSceneBlob(currentScene.video_url);
+    playSrc = await Promise.race([
+      blobPromise,
+      new Promise(resolve => setTimeout(() => resolve(null), 150)),
+    ]);
+    if (seq !== _theaterPlaySeq) return;
   }
 
-  if (nextActive) {
-    nextActive.onended = () => {
-      theaterNextScene();
+  const finalSrc = playSrc || currentScene.video_url;
+
+  player.onended = null;
+  player.oncanplay = null;
+  player.onloadeddata = null;
+  player.onerror = null;
+  player.onplay = () => syncPlayButtonUi(true);
+  player.onpause = () => syncPlayButtonUi(false);
+
+  player.muted = false;
+  player.volume = 1;
+  player.classList.remove('hidden');
+  player.src = finalSrc;
+  player.dataset.loadedUrl = currentScene.video_url;
+  player.load();
+
+  player.onended = () => {
+    theaterNextScene();
+  };
+  player.onerror = () => {
+    syncPlayButtonUi(false);
+    if (situationEl) {
+      situationEl.innerText = `⚠️ Không tải được video Cảnh #${currentScene.scene_index}. Vui lòng thử lại hoặc chọn cảnh khác.`;
+    }
+  };
+
+  const tryAutoPlay = () => {
+    if (seq !== _theaterPlaySeq) return;
+    player.muted = false;
+    player.volume = 1;
+    const p = player.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch((err) => {
+        if (seq !== _theaterPlaySeq) return;
+        if (err && err.name === 'NotAllowedError' && !player.muted) {
+          player.muted = true;
+          player.play().catch(() => syncPlayButtonUi(false));
+          if (typeof showToast === 'function') {
+            showToast('🔇 Trình duyệt chặn tự phát có tiếng — bấm vào video để bật tiếng.');
+          }
+          const modalEl = document.getElementById('movie-theater-modal');
+          if (modalEl) {
+            modalEl.addEventListener('click', () => {
+              player.muted = false;
+              player.volume = 1;
+            }, { once: true });
+          }
+        } else if (!err || err.name !== 'AbortError') {
+          syncPlayButtonUi(false);
+        }
+      });
+    }
+  };
+
+  if (player.readyState >= 2) {
+    tryAutoPlay();
+  } else {
+    player.oncanplay = () => {
+      player.oncanplay = null;
+      tryAutoPlay();
     };
   }
 
-  // Preload the upcoming scene into the standby buffer immediately
-  preloadNextTheaterScene(readyScenes, readyIndex + 1);
-
-  const playIcon = document.getElementById('theater-play-icon');
-  const playText = document.getElementById('theater-play-text');
-  if (playText) playText.innerText = 'Tạm dừng';
-  if (playIcon) playIcon.setAttribute('data-lucide', 'pause');
-
-  renderTheaterPlaylistStrip();
+  syncPlayButtonUi(true);
 }
 
 async function theaterNextScene() {
@@ -6055,7 +6176,7 @@ async function theaterNextScene() {
 
 function theaterPrevScene() {
   if (movieState.theaterCurrentIndex > 0) {
-    theaterPlayScene(movieState.theaterCurrentIndex - 1);
+    theaterPlayScene(movieState.theaterCurrentIndex - 1, true);
   }
 }
 
@@ -6066,6 +6187,8 @@ function theaterTogglePlay() {
   if (!player) return;
 
   if (player.paused) {
+    player.muted = false;
+    player.volume = 1;
     player.play().catch(() => {});
     if (text) text.innerText = 'Tạm dừng';
     if (icon) icon.setAttribute('data-lucide', 'pause');
@@ -6074,7 +6197,8 @@ function theaterTogglePlay() {
     if (text) text.innerText = 'Phát';
     if (icon) icon.setAttribute('data-lucide', 'play');
   }
-  lucide.createIcons();
+  const btn = document.getElementById('theater-play-toggle-btn');
+  if (typeof lucide !== 'undefined' && btn) lucide.createIcons({ root: btn });
 }
 
 function renderTheaterPlaylistStrip() {
@@ -6092,7 +6216,7 @@ function renderTheaterPlaylistStrip() {
         ? 'border-cyan-400 bg-cyan-950/60 ring-2 ring-cyan-400/40'
         : 'border-white/10 bg-surface-950/60 hover:bg-surface-800'
     }`;
-    item.onclick = () => theaterPlayScene(idx);
+    item.onclick = () => theaterPlayScene(idx, true);
 
     item.innerHTML = `
       <div class="w-7 h-7 rounded-lg ${isPlaying ? 'bg-cyan-500 text-white animate-pulse' : 'bg-surface-800 text-slate-400'} flex items-center justify-center shrink-0">
@@ -6105,7 +6229,7 @@ function renderTheaterPlaylistStrip() {
     `;
     strip.appendChild(item);
   });
-  lucide.createIcons();
+  if (typeof lucide !== 'undefined') lucide.createIcons({ root: strip });
 }
 
 // ==================== MERGE & DOWNLOAD MOVIE ====================

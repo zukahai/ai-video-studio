@@ -159,6 +159,61 @@ ACCOUNT_FEATURES = [
 ACCOUNT_FEATURE_IDS = [f["id"] for f in ACCOUNT_FEATURES]
 _clients_pool: dict[str, MuseClient] = {}
 _account_quota_cache: dict[str, dict[str, Any]] = {}
+_account_consecutive_errors: dict[str, dict[str, Any]] = {}
+ACCOUNT_CONSECUTIVE_ERROR_THRESHOLD = 3
+ACCOUNT_COOLDOWN_SECONDS = 30 * 60  # 30 minutes
+
+
+def _normalize_account_error(err_msg: Optional[str]) -> str:
+    return " ".join(str(err_msg or "").strip().split())
+
+
+def _get_account_cooldown_remaining(acc_id: str) -> int:
+    entry = _account_consecutive_errors.get(acc_id)
+    if not entry:
+        return 0
+    cooldown_until = float(entry.get("cooldown_until") or 0)
+    rem = cooldown_until - time.time()
+    if rem <= 0:
+        if cooldown_until > 0:
+            entry["cooldown_until"] = 0.0
+        return 0
+    return int(rem)
+
+
+def _record_account_success(acc_id: str) -> None:
+    if acc_id in _account_consecutive_errors:
+        _account_consecutive_errors[acc_id] = {
+            "last_error": "",
+            "count": 0,
+            "cooldown_until": 0.0,
+        }
+
+
+def _record_account_failure(acc_id: str, err_msg: str) -> Optional[float]:
+    norm_err = _normalize_account_error(err_msg)
+    if not norm_err:
+        return None
+    entry = _account_consecutive_errors.setdefault(
+        acc_id,
+        {"last_error": "", "count": 0, "cooldown_until": 0.0},
+    )
+    if entry.get("last_error") == norm_err:
+        entry["count"] = int(entry.get("count") or 0) + 1
+    else:
+        entry["last_error"] = norm_err
+        entry["count"] = 1
+
+    if entry["count"] >= ACCOUNT_CONSECUTIVE_ERROR_THRESHOLD:
+        cooldown_until = time.time() + ACCOUNT_COOLDOWN_SECONDS
+        entry["cooldown_until"] = cooldown_until
+        entry["count"] = 0
+        logger.warning(
+            f"[Cooldown] Account '{acc_id}' failed {ACCOUNT_CONSECUTIVE_ERROR_THRESHOLD} times consecutively "
+            f"with the same error ('{norm_err[:120]}'); disabled for 30 minutes."
+        )
+        return cooldown_until
+    return None
 
 
 def _safe_account_id(email_or_name: Optional[str]) -> str:
@@ -298,8 +353,12 @@ def get_priority_accounts_for_feature(feature: str) -> list[str]:
             else:
                 no_weekly.append(aid)
         if has_weekly:
-            return has_weekly + no_weekly
-    return ordered
+            ordered = has_weekly + no_weekly
+
+    available = [aid for aid in ordered if _get_account_cooldown_remaining(aid) == 0]
+    if available:
+        return available
+    return sorted(ordered, key=lambda aid: _get_account_cooldown_remaining(aid))
 
 
 async def _ensure_weekly_quota_cache_for_accounts(account_ids: list[str]) -> None:
@@ -600,6 +659,7 @@ async def run_with_account_failover(feature: str, fn, log_context: Optional[dict
                 _auth_status_cache["data"] = None
                 switched_active = True
             result = await fn(client, aid)
+            _record_account_success(aid)
             _record_account_capability_outcome(aid, feature, True)
             elapsed_ms = int((time.monotonic() - attempt_started) * 1000)
             out_urls: list[str] = []
@@ -634,6 +694,7 @@ async def run_with_account_failover(feature: str, fn, log_context: Optional[dict
             raise
         except Exception as exc:
             last_exc = exc
+            _record_account_failure(acc_id, str(exc))
             _record_account_capability_outcome(acc_id, feature, False, str(exc))
             elapsed_ms = int((time.monotonic() - attempt_started) * 1000)
             append_activity_log(
