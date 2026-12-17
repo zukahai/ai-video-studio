@@ -5923,6 +5923,7 @@ async function generateSingleMovieScene(idx) {
 // ==================== CINEMA THEATER CONTINUOUS PLAYBACK ====================
 // Single <video> element (preserves user-gesture audio unlock across scenes) + Blob URL preloader for instant transitions
 const _theaterBlobCache = new Map(); // video_url -> { blobUrl, promise }
+const _theaterReadyUrls = new Set(); // video_url ready to watch immediately
 let _theaterPlaySeq = 0;
 
 function clearTheaterBlobCache() {
@@ -5932,6 +5933,7 @@ function clearTheaterBlobCache() {
     }
   }
   _theaterBlobCache.clear();
+  _theaterReadyUrls.clear();
 }
 
 function preloadTheaterSceneBlob(videoUrl) {
@@ -5949,6 +5951,8 @@ function preloadTheaterSceneBlob(videoUrl) {
     .then(blob => {
       const blobUrl = URL.createObjectURL(blob);
       _theaterBlobCache.set(videoUrl, { blobUrl, promise: null });
+      _theaterReadyUrls.add(videoUrl);
+      renderTheaterPlaylistStrip();
       return blobUrl;
     })
     .catch(() => {
@@ -6109,6 +6113,8 @@ async function theaterPlayScene(readyIndex, fromUserInteraction = false) {
   const triggerNextPreload = () => {
     if (preloadedNext || seq !== _theaterPlaySeq) return;
     preloadedNext = true;
+    _theaterReadyUrls.add(currentScene.video_url);
+    renderTheaterPlaylistStrip();
     preloadUpcomingTheaterScenes(readyScenes, readyIndex);
   };
 
@@ -6218,20 +6224,23 @@ function renderTheaterPlaylistStrip() {
 
   readyScenes.forEach((sc, idx) => {
     const isPlaying = idx === movieState.theaterCurrentIndex;
+    const isReadyToWatch = !isPlaying && (_theaterReadyUrls.has(sc.video_url) || Boolean(_theaterBlobCache.get(sc.video_url)?.blobUrl));
     const item = document.createElement('div');
     item.className = `shrink-0 w-36 p-2 rounded-xl border transition cursor-pointer flex items-center space-x-2 select-none ${
       isPlaying
         ? 'border-cyan-400 bg-cyan-950/60 ring-2 ring-cyan-400/40'
-        : 'border-white/10 bg-surface-950/60 hover:bg-surface-800'
+        : isReadyToWatch
+          ? 'border-emerald-400/80 bg-emerald-950/30 hover:bg-emerald-950/50'
+          : 'border-white/10 bg-surface-950/60 hover:bg-surface-800'
     }`;
     item.onclick = () => theaterPlayScene(idx, true);
 
     item.innerHTML = `
-      <div class="w-7 h-7 rounded-lg ${isPlaying ? 'bg-cyan-500 text-white animate-pulse' : 'bg-surface-800 text-slate-400'} flex items-center justify-center shrink-0">
-        <i data-lucide="${isPlaying ? 'play' : 'film'}" class="w-3.5 h-3.5 fill-current"></i>
+      <div class="w-7 h-7 rounded-lg ${isPlaying ? 'bg-cyan-500 text-white animate-pulse' : isReadyToWatch ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-surface-800 text-slate-400'} flex items-center justify-center shrink-0">
+        <i data-lucide="${isPlaying || isReadyToWatch ? 'play' : 'film'}" class="w-3.5 h-3.5 fill-current"></i>
       </div>
       <div class="min-w-0">
-        <span class="text-[11px] font-bold ${isPlaying ? 'text-cyan-300' : 'text-slate-200'} block truncate">Cảnh #${sc.scene_index}</span>
+        <span class="text-[11px] font-bold ${isPlaying ? 'text-cyan-300' : isReadyToWatch ? 'text-emerald-300' : 'text-slate-200'} block truncate">Cảnh #${sc.scene_index}</span>
         <span class="text-[9px] text-slate-400 block truncate">${sc.duration || 8}s · ${escapeHtml(sc.situation || '')}</span>
       </div>
     `;
