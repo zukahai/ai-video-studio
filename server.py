@@ -353,6 +353,10 @@ def get_priority_accounts_for_feature(feature: str) -> list[str]:
             else:
                 no_weekly.append(aid)
         if has_weekly:
+            # Sort by highest remaining weekly tokens first (lowest weekly_used_percent), preserving priority on ties
+            has_weekly.sort(
+                key=lambda aid: float((_account_quota_cache.get(aid) or {}).get("weekly_used_percent", 100.0))
+            )
             ordered = has_weekly + no_weekly
 
     available = [aid for aid in ordered if _get_account_cooldown_remaining(aid) == 0]
@@ -661,6 +665,13 @@ async def run_with_account_failover(feature: str, fn, log_context: Optional[dict
             result = await fn(client, aid)
             _record_account_success(aid)
             _record_account_capability_outcome(aid, feature, True)
+            if feature == "video" or cfg_now.get("prefer_weekly_tokens", True):
+                try:
+                    await asyncio.wait_for(_inspect_single_account(aid, aid, live=True), timeout=10.0)
+                    invalidate_subscription_cache()
+                    _auth_status_cache["data"] = None
+                except Exception:
+                    pass
             elapsed_ms = int((time.monotonic() - attempt_started) * 1000)
             out_urls: list[str] = []
             if isinstance(result, dict):
