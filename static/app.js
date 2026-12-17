@@ -750,6 +750,34 @@ async function checkAuthStatus(force = false) {
   }
 }
 
+let _authSyncInFlight = false;
+async function pollActiveAccountSync() {
+  if (_authSyncInFlight || document.hidden) return;
+  _authSyncInFlight = true;
+  try {
+    const prevEmail = state.email || null;
+    const res = await fetch('/api/auth/status');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data) return;
+    try {
+      localStorage.setItem('h_ai_auth_cache', JSON.stringify(data));
+    } catch (e) {}
+    applyAuthData(data);
+    if (data.email && data.email !== prevEmail) {
+      const accTab = document.getElementById('tab-accounts');
+      if (accTab && !accTab.classList.contains('hidden') && typeof loadAccountsManager === 'function') {
+        loadAccountsManager(false);
+      }
+    }
+  } catch (e) {
+    // ignore transient poll errors
+  } finally {
+    _authSyncInFlight = false;
+  }
+}
+setInterval(pollActiveAccountSync, 3000);
+
 function toggleSidebarQuotaDetails(e) {
   if (e && e.stopPropagation) e.stopPropagation();
   const details = document.getElementById('sidebar-quota-details');
@@ -8694,10 +8722,14 @@ async function loadAccountsManager(live = false) {
     if (seq !== _accountsLoadSeq) return;
     if (!res.ok) throw new Error(data.detail || 'Không tải được danh sách tài khoản.');
     _accountsState.loaded = true;
+    const prevActiveAcc = _accountsState.active || '';
     _accountsState.active = data.active_account || '';
     _accountsState.accounts = data.accounts || [];
     _accountsState.priorities = data.priorities || {};
     _accountsState.features = data.features || [];
+    if (data.active_account && data.active_account !== prevActiveAcc && typeof checkAuthStatus === 'function') {
+      checkAuthStatus(false).catch(() => {});
+    }
     const preferWeeklyToggle = document.getElementById('toggle-prefer-weekly-tokens');
     if (preferWeeklyToggle) {
       preferWeeklyToggle.checked = data.prefer_weekly_tokens !== false;
