@@ -935,22 +935,45 @@ async function requestOtp() {
 
     const okEmails = [];
     const failedList = [];
+    const concurrency = Math.min(4, parsedList.length);
+    let cursor = 0;
+    let doneCount = 0;
+
+    const updateBatchBtn = () => {
+      btn.innerHTML = `<span class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span><span>Đang đăng nhập song song: ${doneCount}/${parsedList.length} (${concurrency} luồng)...</span>`;
+    };
+    updateBatchBtn();
+
     try {
-      for (let i = 0; i < parsedList.length; i++) {
-        const q = parsedList[i];
-        try {
-          const result = await _loginSingleQuickAccount(q, (stepMsg) => {
-            btn.innerHTML = `<span class="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></span><span>[${i + 1}/${parsedList.length}] ${q.email}: ${stepMsg}</span>`;
-          });
-          if (result.status === 'two_factor_required') {
-            failedList.push(`${q.email} (thiếu mã 2FA)`);
-          } else {
+      const worker = async () => {
+        while (cursor < parsedList.length) {
+          const q = parsedList[cursor++];
+          if (!q) continue;
+          try {
+            const res = await fetch('/api/auth/quick-login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                email: q.email,
+                password: q.password,
+                totp_secret: q.totpSecret || null,
+                region: 'US',
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              throw new Error(data.detail || 'Đăng nhập thất bại');
+            }
             okEmails.push(q.email);
+          } catch (err) {
+            failedList.push(`${q.email} (${err.message || 'Lỗi'})`);
           }
-        } catch (err) {
-          failedList.push(`${q.email} (${err.message || 'Lỗi'})`);
+          doneCount++;
+          updateBatchBtn();
         }
-      }
+      };
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
       if (failedList.length === 0) {
         showModalMsg(`Đã đăng nhập thành công ${okEmails.length}/${parsedList.length} tài khoản!`, false);
@@ -961,6 +984,7 @@ async function requestOtp() {
       if (okEmails.length > 0) {
         if (typeof checkAuthStatus === 'function') checkAuthStatus(true);
         if (typeof loadMuseAccounts === 'function') loadMuseAccounts();
+        if (typeof loadAccountsManager === 'function') loadAccountsManager(true);
       }
       showModalMsg(`Thành công ${okEmails.length}/${parsedList.length}. Lỗi: ${failedList.join(' | ')}`, okEmails.length > 0 && failedList.length === 0);
     } finally {

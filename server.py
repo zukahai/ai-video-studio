@@ -2125,7 +2125,39 @@ async def request_otp(data: RequestOtpModel):
         )
 
 
-async def _finalize_pending_login(auth: MuseAuth, email_hint: Optional[str]) -> dict[str, Any]:
+_accounts_config_lock = asyncio.Lock()
+
+
+class QuickLoginModel(BaseModel):
+    email: str
+    password: str
+    totp_secret: Optional[str] = None
+    region: str = "US"
+
+
+def _generate_totp_code(secret: str) -> str:
+    import base64
+    import hmac
+    import struct
+
+    clean = re.sub(r"[^A-Z2-7]", "", (secret or "").upper())
+    if not clean:
+        raise ValueError("Mã bí mật 2FA không hợp lệ.")
+    pad_len = (-len(clean)) % 8
+    key = base64.b32decode(clean + ("=" * pad_len))
+    counter = int(time.time() // 30)
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000
+    return f"{code_int:06d}"
+
+
+async def _finalize_pending_login(
+    auth: MuseAuth,
+    email_hint: Optional[str],
+    pending_dir: Path = PENDING_LOGIN_DIR,
+) -> dict[str, Any]:
     await auth.save_account()
     check = await auth.auth_check()
     if check.get("ok") is not True:
@@ -2136,18 +2168,19 @@ async def _finalize_pending_login(auth: MuseAuth, email_hint: Optional[str]) -> 
     acc_id = _safe_account_id(email_str)
     dest_dir = get_account_state_dir(acc_id)
     for fname in ("cookies.json", "device.json"):
-        src = PENDING_LOGIN_DIR / fname
+        src = pending_dir / fname
         if src.exists():
             shutil.copy2(src, dest_dir / fname)
     (dest_dir / "email.txt").write_text(email_str, encoding="utf-8")
 
     await _evict_client(acc_id)
-    cfg = load_accounts_config()
-    cfg["active_account"] = acc_id
-    for fid in ACCOUNT_FEATURE_IDS:
-        if acc_id not in cfg["priorities"].get(fid, []):
-            cfg["priorities"].setdefault(fid, []).append(acc_id)
-    save_accounts_config(cfg)
+    async with _accounts_config_lock:
+        cfg = load_accounts_config()
+        cfg["active_account"] = acc_id
+        for fid in ACCOUNT_FEATURE_IDS:
+            if acc_id not in cfg["priorities"].get(fid, []):
+                cfg["priorities"].setdefault(fid, []).append(acc_id)
+        save_accounts_config(cfg)
     invalidate_subscription_cache()
     _auth_status_cache["data"] = None
 
@@ -2163,6 +2196,75 @@ async def _finalize_pending_login(auth: MuseAuth, email_hint: Optional[str]) -> 
         "email": email_str,
         "account_id": acc_id,
     }
+
+
+@app.post("/api/auth/quick-login")
+async def quick_login_isolated(data: QuickLoginModel):
+    email = (data.email or "").strip()
+    pwd = data.password or ""
+    if not email or not pwd:
+        raise HTTPException(status_code=400, detail="Thiếu email hoặc mật khẩu.")
+
+    try:
+        allowed_emails = await _fetch_allowed_muse_emails()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Không thể kiểm tra quyền đăng nhập từ cấu hình hệ thống: {exc}",
+        )
+
+    if email.lower() not in allowed_emails:
+        raise HTTPException(
+            status_code=403,
+            detail="Không đủ quyền: Email này không được phép đăng nhập.",
+        )
+
+    existing_acc_id = _safe_account_id(email)
+    existing_dir = get_account_state_dir(existing_acc_id)
+    if (existing_dir / "cookies.json").exists():
+        check_auth = MuseAuth(state_dir=existing_dir)
+        try:
+            await check_auth.load_cookies()
+            check_res = await check_auth.auth_check()
+            if check_res.get("ok") is True:
+                raise HTTPException(status_code=409, detail=f"Email {email} đã đăng nhập rồi.")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+        finally:
+            await check_auth.close()
+
+    tmp_dir = STATE_DIR / f"_pending_{uuid.uuid4().hex[:10]}"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    auth = MuseAuth(state_dir=tmp_dir)
+    try:
+        await auth.restart_login()
+        await auth.send_otp(email, region=data.region)
+        res = await auth.confirm_password(pwd)
+        if isinstance(res, dict) and res.get("registration_state") == "two_factor_required":
+            methods = res.get("two_factor_methods") or []
+            if not (data.totp_secret or "").strip():
+                raise HTTPException(status_code=400, detail="Tài khoản yêu cầu 2FA nhưng thiếu mã bí mật 2FA.")
+            totp_method = next(
+                (m for m in methods if m.get("method_type") not in ("SMS", "RECOVERY_CODES")),
+                methods[0] if methods else {},
+            )
+            code_2fa = _generate_totp_code(data.totp_secret or "")
+            res2 = await auth.confirm_two_factor(totp_method.get("method_id") or "", code_2fa)
+            if isinstance(res2, dict) and res2.get("registration_state") == "two_factor_required":
+                raise HTTPException(status_code=400, detail="Xác thực 2FA chưa hoàn tất.")
+        return await _finalize_pending_login(auth, email, pending_dir=tmp_dir)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"{exc}")
+    finally:
+        try:
+            await auth.close()
+        except Exception:
+            pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @app.post("/api/auth/verify-otp")
