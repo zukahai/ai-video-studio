@@ -5122,12 +5122,20 @@ function renderMovieScenes() {
       return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold" style="color: ${color}; background-color: ${color}22; border: 1px solid ${color}44;">@${escapeHtml(name)}</span>`;
     }).join(' ');
 
-    // Video Player / Preview
+    // Video Player / Preview (no eager network load on scene cards; click to play so modal/theater gets full priority)
     let mediaSection = '';
     if (scene.video_url) {
       mediaSection = `
-        <div class="relative rounded-xl overflow-hidden bg-black border border-white/10 aspect-video flex items-center justify-center">
-          <video src="${scene.video_url}" controls playsinline preload="none" class="w-full h-full object-contain"></video>
+        <div class="relative rounded-xl overflow-hidden bg-surface-950 border border-white/10 py-6 px-4 flex items-center justify-center group cursor-pointer hover:border-cyan-400/50 transition" onclick="playInlineSceneVideo(this, '${escapeHtml(scene.video_url)}')">
+          <div class="flex items-center space-x-3">
+            <div class="w-10 h-10 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 flex items-center justify-center group-hover:scale-110 transition">
+              <i data-lucide="play" class="w-4 h-4 fill-current ml-0.5"></i>
+            </div>
+            <div class="text-left">
+              <div class="text-xs font-bold text-slate-200 group-hover:text-white">Bấm để phát video Cảnh #${scene.scene_index}</div>
+              <div class="text-[10px] text-slate-400">Không tải trước để ưu tiên tốc độ cho Rạp phim &amp; Xem nhanh</div>
+            </div>
+          </div>
         </div>
       `;
     } else if (isGenerating) {
@@ -7332,6 +7340,14 @@ function renderMovieProgressScenesStrip() {
   }
 }
 
+function playInlineSceneVideo(containerEl, videoUrl) {
+  if (!containerEl || !videoUrl || containerEl.dataset.mounted === '1') return;
+  containerEl.dataset.mounted = '1';
+  containerEl.onclick = null;
+  containerEl.classList.remove('cursor-pointer');
+  containerEl.innerHTML = `<video src="${escapeHtml(videoUrl)}" controls autoplay playsinline class="w-full h-full object-contain"></video>`;
+}
+
 function openQuickSceneInspector(idx) {
   const sc = (movieState.scenes || [])[idx];
   if (!sc) return;
@@ -7353,14 +7369,20 @@ function openQuickSceneInspector(idx) {
   if (dialogueEl) dialogueEl.value = sc.dialogue || '';
 
   if (videoEl && noVideoEl) {
+    videoEl.oncanplay = null;
     if (sc.video_url) {
       videoEl.src = sc.video_url;
       videoEl.classList.remove('hidden');
       noVideoEl.classList.add('hidden');
-      videoEl.play().catch(() => {});
+      videoEl.load();
+      videoEl.oncanplay = () => {
+        videoEl.oncanplay = null;
+        videoEl.play().catch(() => {});
+      };
     } else {
       videoEl.pause();
       videoEl.removeAttribute('src');
+      videoEl.load();
       videoEl.classList.add('hidden');
       noVideoEl.classList.remove('hidden');
     }
@@ -7374,11 +7396,43 @@ function closeQuickSceneInspector() {
   const modal = document.getElementById('movie-scene-quick-modal');
   const videoEl = document.getElementById('quick-scene-video');
   if (videoEl) {
+    videoEl.oncanplay = null;
     videoEl.pause();
     videoEl.removeAttribute('src');
+    videoEl.load();
   }
   if (modal) modal.classList.add('hidden');
   _quickSceneIndex = null;
+}
+
+async function deleteQuickSceneWithConfirm() {
+  if (_quickSceneIndex === null) return;
+  const idx = _quickSceneIndex;
+  const sc = (movieState.scenes || [])[idx];
+  if (!sc) return;
+
+  const num = sc.scene_index || (idx + 1);
+  const ok = await customConfirm(
+    `Bạn có chắc chắn muốn XÓA Cảnh #${num} khỏi bộ phim này không?\nHành động này không thể hoàn tác!`,
+    'Xác nhận xóa phân cảnh',
+    'Xóa phân cảnh',
+    'Huỷ',
+    true
+  );
+  if (!ok) return;
+
+  movieState.scenes.splice(idx, 1);
+  movieState.scenes.forEach((s, i) => { s.scene_index = i + 1; });
+  if (movieState.startSceneIndex >= movieState.scenes.length) {
+    movieState.startSceneIndex = Math.max(0, movieState.scenes.length - 1);
+  }
+  saveMovieStateCache();
+  if (movieState.id) saveCurrentMovieProject(false);
+  closeQuickSceneInspector();
+  renderMovieScenes();
+  renderMovieProgressScenesStrip();
+  syncMovieStartSceneSelect();
+  showToast(`🗑️ Đã xóa Cảnh #${num}.`, 'info');
 }
 
 function saveQuickScenePromptOnly() {
@@ -8641,41 +8695,50 @@ async function loadAccountsManager(live = false) {
     renderAccountsList();
     renderAccountPriorities();
 
-    // Step 2: If live=true, refresh each account independently and update UI immediately as each finishes
+    // Step 2: If live=true, refresh each account with bounded concurrency (3) so we don't starve video/API connections
     if (live && _accountsState.accounts.length > 0) {
       const totalAccs = _accountsState.accounts.length;
       let finishedCount = 0;
+      let cursor = 0;
       if (totalBadge) {
         totalBadge.innerText = `Đang làm mới (0/${totalAccs} TK)...`;
       }
 
-      await Promise.all(_accountsState.accounts.map(async (acc) => {
-        try {
-          const rLive = await fetch(`/api/accounts/${encodeURIComponent(acc.id)}/live`);
+      const worker = async () => {
+        while (cursor < totalAccs) {
           if (seq !== _accountsLoadSeq) return;
-          if (rLive.ok) {
-            const dLive = await rLive.json();
-            if (dLive && dLive.account) {
-              const idx = _accountsState.accounts.findIndex(x => x.id === acc.id);
-              if (idx >= 0) {
-                _accountsState.accounts[idx] = dLive.account;
+          const acc = _accountsState.accounts[cursor++];
+          if (!acc) continue;
+          try {
+            const rLive = await fetch(`/api/accounts/${encodeURIComponent(acc.id)}/live`);
+            if (seq !== _accountsLoadSeq) return;
+            if (rLive.ok) {
+              const dLive = await rLive.json();
+              if (dLive && dLive.account) {
+                const idx = _accountsState.accounts.findIndex(x => x.id === acc.id);
+                if (idx >= 0) {
+                  _accountsState.accounts[idx] = dLive.account;
+                }
               }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
 
-        if (seq !== _accountsLoadSeq) return;
-        finishedCount++;
-        const totalTokens = _accountsState.accounts.reduce((sum, a) => sum + (Number(a.remaining_tokens) || 0), 0);
-        const totalLabel = _formatVnTokensTotalClient(totalTokens);
-        if (allTokensEl) allTokensEl.innerText = totalLabel;
-        if (totalBadge) {
-          totalBadge.innerText = finishedCount < totalAccs
-            ? `Đang làm mới (${finishedCount}/${totalAccs} TK) • Tổng: ${totalLabel}`
-            : `${totalAccs} tài khoản • Tổng: ${totalLabel}`;
+          if (seq !== _accountsLoadSeq) return;
+          finishedCount++;
+          const totalTokens = _accountsState.accounts.reduce((sum, a) => sum + (Number(a.remaining_tokens) || 0), 0);
+          const totalLabel = _formatVnTokensTotalClient(totalTokens);
+          if (allTokensEl) allTokensEl.innerText = totalLabel;
+          if (totalBadge) {
+            totalBadge.innerText = finishedCount < totalAccs
+              ? `Đang làm mới (${finishedCount}/${totalAccs} TK) • Tổng: ${totalLabel}`
+              : `${totalAccs} tài khoản • Tổng: ${totalLabel}`;
+          }
+          renderAccountsList();
         }
-        renderAccountsList();
-      }));
+      };
+
+      const concurrency = Math.min(3, totalAccs);
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
     }
   } catch (err) {
     console.warn('loadAccountsManager failed:', err);
